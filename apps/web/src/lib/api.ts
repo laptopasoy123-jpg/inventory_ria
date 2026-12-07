@@ -71,7 +71,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   const run = async (): Promise<T> => {
     const headers = new Headers(init.headers)
-    if (!(init.body instanceof FormData) && !headers.has('Content-Type')) {
+    if (!isGet && init.body !== undefined && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json')
     }
     const response = await fetch(`${baseUrl}${path}`, { ...init, headers })

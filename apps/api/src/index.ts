@@ -26,6 +26,7 @@ app.use('*', async (c, next) => cors({
   },
   allowHeaders: ['Authorization', 'Content-Type', 'X-Idempotency-Key'],
   allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  maxAge: 86400,
   credentials: true,
 })(c, next))
 

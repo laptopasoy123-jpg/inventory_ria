@@ -2,6 +2,7 @@
 import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { ArrowUpDown, CalendarRange, Download, Edit3, Eye, FileDown, ReceiptText, RotateCcw, Search, ShoppingBag, Trash2, Truck, Wallet } from '@lucide/vue'
 import BaseModal from '@/components/BaseModal.vue'
+import CurrencyInput from '@/components/CurrencyInput.vue'
 import ModernSelect from '@/components/ModernSelect.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import ReceiptModal, { type EditablePurchase } from '@/components/ReceiptModal.vue'
@@ -657,7 +658,10 @@ onActivated(() => {
             <ModernSelect v-model="poEditForm.paymentMethod" :options="[{ value: 'transfer', label: 'Transfer Bank' }, { value: 'cash', label: 'Tunai / Kas' }]" :searchable="false" />
           </label>
           <label class="field"><span>Total Nominal (Rp) *</span>
-            <input v-model.number="poEditForm.totalAmount" type="number" min="0" step="1" required />
+            <div class="price-input-wrap">
+              <span class="price-prefix">Rp</span>
+              <CurrencyInput v-model="poEditForm.totalAmount" :min="0" placeholder="0" required />
+            </div>
           </label>
         </div>
         <label v-if="poEditForm.fundingSource === 'advanced'" class="field"><span>Pihak Penalang *</span>

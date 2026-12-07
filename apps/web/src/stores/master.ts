@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { api, invalidateApiCache } from '@/lib/api'
+import { api, getApiCacheVersion, invalidateApiCache } from '@/lib/api'
 
 export interface Category { id: string; code: string; name: string }
 export interface Department { id: string; code: string; name: string; active: boolean }
@@ -26,13 +26,14 @@ export interface VariantStock {
   total_available: number; stock_status: 'safe' | 'low' | 'out'
 }
 
-const CACHE_TTL_MS = 45_000
+const CACHE_TTL_MS = 120_000
 
 export const useMasterStore = defineStore('master', () => {
   const loaded = ref(false)
   const loading = ref(false)
   const mode = ref<'supabase' | 'local'>('local')
   const lastFetchedAt = ref(0)
+  const lastCacheVersion = ref(-1)
   const company = ref<CompanySettings>({
     name: 'PT Ria Industri',
     tagline: 'Divisi K3 & Gudang APD',
@@ -73,7 +74,11 @@ export const useMasterStore = defineStore('master', () => {
   }
 
   async function refresh(force = false) {
-    const fresh = loaded.value && Date.now() - lastFetchedAt.value < CACHE_TTL_MS
+    const currentVer = getApiCacheVersion()
+    const fresh =
+      loaded.value &&
+      lastCacheVersion.value === currentVer &&
+      Date.now() - lastFetchedAt.value < CACHE_TTL_MS
     if (fresh && !force) return
     if (inFlight && !force) return inFlight
     if (force) invalidateApiCache('/api/master/summary')
@@ -107,6 +112,7 @@ export const useMasterStore = defineStore('master', () => {
         officers.value = res.data.officers ?? []
         loaded.value = true
         lastFetchedAt.value = Date.now()
+        lastCacheVersion.value = getApiCacheVersion()
       } finally {
         loading.value = false
         inFlight = null

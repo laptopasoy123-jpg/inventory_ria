@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { CheckCheck, PackageCheck, Plus, Search, ShoppingBag, Trash2, Truck, Upload } from '@lucide/vue'
 import BaseModal from './BaseModal.vue'
+import CurrencyInput from './CurrencyInput.vue'
 import ModernSelect from './ModernSelect.vue'
 import { api, attachmentUrl, formatCurrency, formatNumber, generateUuid, uploadAttachment, variantLabel } from '@/lib/api'
 import { itemFlaticonIcon } from '@/lib/icons'
@@ -665,7 +666,7 @@ async function submit() {
                 <span>Harga Satuan (Rp)</span>
                 <div class="price-input-wrap">
                   <span class="price-prefix">Rp</span>
-                  <input v-model.number="line.unitPrice" type="number" min="0" step="1" placeholder="0" />
+                  <CurrencyInput v-model="line.unitPrice" :min="0" placeholder="0" />
                 </div>
                 <small class="price-formatted-hint">Subtotal: {{ formatCurrency((line.quantity || 0) * (line.unitPrice || 0)) }}</small>
               </label>
@@ -692,18 +693,15 @@ async function submit() {
             <span>Harga Total Pembelian (Terbayar)</span>
             <div class="price-input-wrap" :class="{ disabled: !form.useManualTotal }">
               <span class="price-prefix">Rp</span>
-              <input
+              <CurrencyInput
                 v-if="form.useManualTotal"
-                v-model.number="form.totalPaid"
-                type="number"
-                min="0"
-                step="1"
+                v-model="form.totalPaid"
+                :min="0"
                 placeholder="0"
               />
-              <input
+              <CurrencyInput
                 v-else
-                :value="calcDirectTotal"
-                type="number"
+                :model-value="calcDirectTotal"
                 disabled
               />
             </div>

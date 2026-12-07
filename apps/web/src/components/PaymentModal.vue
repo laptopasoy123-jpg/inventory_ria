@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { Upload } from '@lucide/vue'
 import BaseModal from './BaseModal.vue'
+import CurrencyInput from './CurrencyInput.vue'
 import ModernSelect from './ModernSelect.vue'
 import { api, formatCurrency, uploadAttachment } from '@/lib/api'
 import { useToast } from '@/composables/useToast'
@@ -155,6 +156,10 @@ async function handleUpload(e: Event) {
 
 async function submit() {
   if (!form.procurementId) return
+  if (Number(form.amount) < 1) {
+    toast.error('Nominal bayar harus lebih dari 0')
+    return
+  }
   saving.value = true
   try {
     const endpoint = props.editingPayment ? `/api/procurements/payments/${props.editingPayment.id}` : '/api/procurements/payments'
@@ -233,7 +238,10 @@ async function submit() {
       <div class="form-grid-2">
         <label class="field">
           <span>Nominal Bayar (Maks {{ formatCurrency(maxPayable) }}) *</span>
-          <input v-model.number="form.amount" type="number" min="1" :max="maxPayable" step="any" required />
+          <div class="price-input-wrap">
+            <span class="price-prefix">Rp</span>
+            <CurrencyInput v-model="form.amount" :min="1" :max="maxPayable" placeholder="0" required />
+          </div>
         </label>
         <label class="field">
           <span>Metode Pembayaran *</span>

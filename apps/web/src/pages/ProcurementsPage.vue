@@ -3,6 +3,7 @@ import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ArrowUpDown, CalendarRange, CheckCircle2, Edit3, Eye, PackageCheck, Plus, RotateCcw, Search, ShoppingBag, Trash2, Truck, XCircle } from '@lucide/vue'
 import BaseModal from '@/components/BaseModal.vue'
+import CurrencyInput from '@/components/CurrencyInput.vue'
 import ModernSelect from '@/components/ModernSelect.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import ReceiptModal from '@/components/ReceiptModal.vue'
@@ -887,7 +888,7 @@ onActivated(() => {
                   <span>Harga Satuan (per {{ variantInfo(line.variantId)?.unit || 'unit' }})</span>
                   <div class="price-input-wrap">
                     <span class="price-prefix">Rp</span>
-                    <input v-model.number="line.unitPrice" type="number" min="0" step="1" placeholder="0" />
+                    <CurrencyInput v-model="line.unitPrice" :min="0" placeholder="0" />
                   </div>
                   <small class="price-formatted-hint">{{ formatCurrency(line.unitPrice || 0) }} / {{ variantInfo(line.variantId)?.unit || 'unit' }}</small>
                 </label>
@@ -911,18 +912,15 @@ onActivated(() => {
               <span>Harga Total Keseluruhan (Terbayar)</span>
               <div class="price-input-wrap" :class="{ disabled: !form.useManualTotal }">
                 <span class="price-prefix">Rp</span>
-                <input
+                <CurrencyInput
                   v-if="form.useManualTotal"
-                  v-model.number="form.manualTotal"
-                  type="number"
-                  min="0"
-                  step="1"
+                  v-model="form.manualTotal"
+                  :min="0"
                   placeholder="0"
                 />
-                <input
+                <CurrencyInput
                   v-else
-                  :value="calcGrandTotal"
-                  type="number"
+                  :model-value="calcGrandTotal"
                   disabled
                 />
               </div>

@@ -108,8 +108,10 @@ function prefetchNav(name: string) {
   }
 }
 
-const allNav = navGroups.flatMap((g) => g.items)
-const pageTitle = computed(() => allNav.find((item) => item.name === route.name)?.label || 'Inventaris APD')
+const allNav = navGroups.flatMap((g) => g.items.map((item) => ({ ...item, section: g.section })))
+const activeNav = computed(() => allNav.find((item) => item.name === route.name))
+const pageTitle = computed(() => activeNav.value?.label || 'Inventaris APD')
+const pageSection = computed(() => activeNav.value?.section || 'Operasional')
 const alertCount = computed(() => master.variants.filter((v) => v.stock_status !== 'safe').length)
 const lowVariants = computed(() =>
   master.variants
@@ -199,6 +201,21 @@ function onQuickSearch() {
 
 onMounted(() => {
   master.refresh().catch(() => {})
+  // Gently preload primary page chunks during browser idle time for instant tab switching
+  const warmChunks = () => {
+    void import('@/pages/InventoryPage.vue')
+    void import('@/pages/ProcurementsPage.vue')
+    void import('@/pages/ReceiptsPage.vue')
+    void import('@/pages/IssuancesPage.vue')
+  }
+  if (typeof window !== 'undefined') {
+    const win = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }
+    if (typeof win.requestIdleCallback === 'function') {
+      win.requestIdleCallback(warmChunks, { timeout: 2500 })
+    } else {
+      window.setTimeout(warmChunks, 1200)
+    }
+  }
 })
 </script>
 
@@ -257,9 +274,10 @@ onMounted(() => {
       <header class="topbar">
         <div class="topbar-left">
           <button class="icon-button menu-button" aria-label="Buka menu" @click="sidebarOpen = true"><Menu :size="20" /></button>
-          <div class="page-heading">
-            <span>Operasional</span>
-            <h1>{{ pageTitle }}</h1>
+          <div class="topbar-breadcrumb">
+            <span class="crumb-section">{{ pageSection }}</span>
+            <span class="crumb-sep">/</span>
+            <strong class="crumb-current">{{ pageTitle }}</strong>
           </div>
         </div>
 
