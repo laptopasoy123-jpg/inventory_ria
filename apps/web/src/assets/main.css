@@ -152,17 +152,63 @@ h1, h2, h3, h4, .brand strong { font-family: 'Manrope', sans-serif; }
   display: inline-flex;
   align-items: center;
   gap: 11px;
+  padding: 4px 12px;
+  border-radius: 999px;
   color: #526273;
-  transition: opacity 0.16s ease, color 0.16s ease;
+  transition: transform 0.18s ease, color 0.18s ease, background 0.18s ease;
 }
 .footer-brand-bar:hover {
   color: var(--primary-dark);
+  background: rgba(11, 125, 114, 0.06);
+  transform: translateY(-1px);
+}
+.footer-logo-shine {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 8px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: linear-gradient(135deg, #ffffff 0%, #eef9f7 100%);
+  border: 1px solid #d2ebe6;
+  box-shadow: 0 2px 10px rgba(11, 125, 114, 0.14);
+}
+.footer-logo-shine::after {
+  content: '';
+  position: absolute;
+  top: -40%;
+  left: -75%;
+  width: 55%;
+  height: 180%;
+  background: linear-gradient(
+    115deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.85) 48%,
+    rgba(110, 231, 215, 0.45) 56%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: skewX(-20deg);
+  animation: daysheet-gloss 3.4s ease-in-out infinite;
+  pointer-events: none;
+}
+.footer-brand-bar:hover .footer-logo-shine {
+  border-color: #6bc9be;
+  box-shadow: 0 3px 14px rgba(11, 125, 114, 0.28);
+}
+@keyframes daysheet-gloss {
+  0%, 45% { left: -85%; opacity: 0; }
+  52% { opacity: 1; }
+  82% { left: 135%; opacity: 1; }
+  100% { left: 135%; opacity: 0; }
 }
 .footer-brand-logo {
-  height: 20px;
+  height: 18px;
   width: auto;
   display: block;
   object-fit: contain;
+  position: relative;
+  z-index: 1;
 }
 .footer-brand-sep {
   width: 1px;
@@ -2039,7 +2085,53 @@ tbody tr:hover {
 }
 
 
-/* Desktop Fixed Data Panel Header (Tabs + Toolbar + Table Head stay pinned, only rows scroll) */
+/* Desktop Viewport-Locked Data Pages:
+   Top Header + Tabs + Search/Filter + Table Head + Pagination ALL stay fixed above DaySheet footer;
+   ONLY the table rows scroll smoothly! */
+@media (min-width: 901px) and (min-height: 620px) {
+  .main-area:has(.page-content > div > .panel.data-panel:not(.report-screen-panel)) {
+    height: 100vh;
+    overflow: hidden;
+  }
+  .main-area:has(.page-content > div > .panel.data-panel:not(.report-screen-panel)) > .page-content {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding: 18px 28px 56px;
+  }
+  .page-content > div:has(> .panel.data-panel:not(.report-screen-panel)) {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .page-content > div:has(> .panel.data-panel:not(.report-screen-panel)) > :not(.panel.data-panel) {
+    flex-shrink: 0;
+  }
+  .page-content > div:has(> .panel.data-panel:not(.report-screen-panel)) > .page-intro {
+    margin-bottom: 14px;
+  }
+  .page-content > div:has(> .panel.data-panel:not(.report-screen-panel)) > .inv-stats-grid,
+  .page-content > div:has(> .panel.data-panel:not(.report-screen-panel)) > .mini-stats,
+  .page-content > div:has(> .panel.data-panel:not(.report-screen-panel)) > .company-brand-card,
+  .page-content > div:has(> .panel.data-panel:not(.report-screen-panel)) > .master-summary-grid {
+    margin-bottom: 12px;
+  }
+  .page-content > div:has(> .panel.data-panel:not(.report-screen-panel)) > .panel.data-panel {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .page-content > div:has(> .panel.data-panel:not(.report-screen-panel)) > .panel.data-panel > .table-wrap {
+    min-height: 0;
+  }
+}
+
 @media (min-width: 901px) {
   .panel.data-panel {
     display: flex;
@@ -2054,7 +2146,7 @@ tbody tr:hover {
   }
   .panel.data-panel > .table-wrap {
     flex: 1 1 auto;
-    min-height: 220px;
+    min-height: 180px;
     overflow: auto;
     margin-top: 0;
     scrollbar-width: thin;
@@ -2077,6 +2169,14 @@ tbody tr:hover {
 }
 
 @media print {
+  .main-area {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .page-content {
+    overflow: visible !important;
+    display: block !important;
+  }
   .app-footer {
     display: none !important;
     position: static !important;

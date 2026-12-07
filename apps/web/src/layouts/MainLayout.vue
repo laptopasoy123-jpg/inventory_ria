@@ -293,7 +293,9 @@ onMounted(() => {
       </div>
       <footer class="app-footer">
         <a href="https://daysheet.id" target="_blank" rel="noopener noreferrer" class="footer-brand-bar" title="Kunjungi situs resmi DaySheet.id">
-          <img src="/daysheet-logo.png" alt="DaySheet.id" class="footer-brand-logo" />
+          <span class="footer-logo-shine">
+            <img src="/daysheet-logo.png" alt="DaySheet.id" class="footer-brand-logo" />
+          </span>
           <span class="footer-brand-sep" />
           <span class="footer-brand-copy">© {{ currentYear }} <strong>daysheet.id</strong> · All rights reserved</span>
         </a>
