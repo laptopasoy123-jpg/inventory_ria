@@ -147,7 +147,6 @@ function openPreview(tab: MasterTab, row: Record<string, unknown>) {
     previewEyebrow.value = 'Preview Departemen'
     previewTitle.value = String(row.name || '-')
     previewFields.value = [
-      { label: 'Kode Departemen', value: String(row.code || '-') },
       { label: 'Nama Departemen', value: String(row.name || '-') },
       { label: 'Status', value: row.active !== false ? 'Aktif' : 'Nonaktif' },
     ]
@@ -163,12 +162,12 @@ function openPreview(tab: MasterTab, row: Record<string, unknown>) {
     previewEyebrow.value = tab === 'online_shops' ? 'Preview Toko Online' : 'Preview Supplier Resmi'
     previewTitle.value = String(row.name || '-')
     previewFields.value = [
-      { label: 'Kode Vendor', value: String(row.code || '-') },
-      { label: 'Nama Vendor', value: String(row.name || '-') },
+      ...(tab === 'online_shops' ? [{ label: 'Nama Marketplace', value: String(row.code || '-') }] : []),
+      { label: tab === 'online_shops' ? 'Nama Toko Online' : 'Nama Supplier', value: String(row.name || '-') },
       { label: 'Jenis', value: tab === 'online_shops' ? 'Toko Online' : 'Supplier Resmi' },
       { label: tab === 'online_shops' ? 'PIC / Akun' : 'Nama Kontak', value: String(row.contact_name || '-') },
       { label: 'Telepon / CS', value: String(row.phone || '-') },
-      { label: tab === 'online_shops' ? 'Link / Platform' : 'Alamat', value: String(row.address || '-') },
+      { label: tab === 'online_shops' ? 'Link / Keterangan' : 'Alamat', value: String(row.address || '-') },
       { label: 'Status', value: row.active !== false ? 'Aktif' : 'Nonaktif' },
     ]
   } else {
@@ -559,11 +558,10 @@ onMounted(() => {
       <!-- Departments Table -->
       <div v-else-if="activeTab === 'departments'" class="table-wrap">
         <table>
-          <thead><tr><th>Kode</th><th>Nama Departemen</th><th>Status</th><th /></tr></thead>
+          <thead><tr><th>Nama Departemen</th><th>Status</th><th /></tr></thead>
           <tbody>
             <tr v-for="row in paginate(filteredDepartments)" :key="row.id">
-              <td><strong>{{ row.code }}</strong></td>
-              <td>{{ row.name }}</td>
+              <td><strong>{{ row.name }}</strong></td>
               <td><span class="status-pill" :class="row.active ? 'safe' : 'out'">{{ row.active ? 'Aktif' : 'Nonaktif' }}</span></td>
               <td>
                 <div class="row-actions">
@@ -573,7 +571,7 @@ onMounted(() => {
                 </div>
               </td>
             </tr>
-            <tr v-if="!filteredDepartments.length"><td colspan="4"><div class="empty-state compact">Belum ada departemen.</div></td></tr>
+            <tr v-if="!filteredDepartments.length"><td colspan="3"><div class="empty-state compact">Belum ada departemen.</div></td></tr>
           </tbody>
         </table>
       </div>
@@ -603,10 +601,10 @@ onMounted(() => {
       <!-- Suppliers Table -->
       <div v-else-if="activeTab === 'suppliers'" class="table-wrap">
         <table>
-          <thead><tr><th>Kode & Nama Supplier</th><th>Kontak</th><th>Telepon</th><th>Alamat</th><th>Status</th><th /></tr></thead>
+          <thead><tr><th>Nama Supplier</th><th>Kontak</th><th>Telepon</th><th>Alamat</th><th>Status</th><th /></tr></thead>
           <tbody>
             <tr v-for="row in paginate(filteredSuppliers)" :key="row.id">
-              <td><strong>{{ row.name }}</strong><small class="table-sub">{{ row.code }}</small></td>
+              <td><strong>{{ row.name }}</strong></td>
               <td>{{ row.contact_name || '-' }}</td>
               <td>{{ row.phone || '-' }}</td>
               <td>{{ row.address || '-' }}</td>
@@ -627,10 +625,11 @@ onMounted(() => {
       <!-- Online Shops Table -->
       <div v-else-if="activeTab === 'online_shops'" class="table-wrap">
         <table>
-          <thead><tr><th>Kode & Nama Toko Online</th><th>PIC / Akun</th><th>Telepon</th><th>Link / Platform</th><th>Status</th><th /></tr></thead>
+          <thead><tr><th>Nama Marketplace</th><th>Nama Toko Online</th><th>PIC / Akun</th><th>Telepon</th><th>Link / Keterangan</th><th>Status</th><th /></tr></thead>
           <tbody>
             <tr v-for="row in paginate(filteredOnlineShops)" :key="row.id">
-              <td><strong>{{ row.name }}</strong><small class="table-sub">{{ row.code }}</small></td>
+              <td><span class="tag-pill">{{ row.code || '-' }}</span></td>
+              <td><strong>{{ row.name }}</strong></td>
               <td>{{ row.contact_name || '-' }}</td>
               <td>{{ row.phone || '-' }}</td>
               <td>{{ row.address || '-' }}</td>
@@ -643,7 +642,7 @@ onMounted(() => {
                 </div>
               </td>
             </tr>
-            <tr v-if="!filteredOnlineShops.length"><td colspan="6"><div class="empty-state compact">Belum ada toko online terdaftar.</div></td></tr>
+            <tr v-if="!filteredOnlineShops.length"><td colspan="7"><div class="empty-state compact">Belum ada toko online terdaftar.</div></td></tr>
           </tbody>
         </table>
       </div>
@@ -706,7 +705,6 @@ onMounted(() => {
     <BaseModal :open="showGenericModal" :title="modalTitle" eyebrow="Pengaturan Sistem" size="sm" @close="showGenericModal = false">
       <form id="master-generic-form" class="modal-form" @submit.prevent="submitGeneric">
         <template v-if="activeTab === 'departments'">
-          <label class="field"><span>Kode Departemen *</span><input v-model="genericForm.code" required placeholder="Contoh: LOG" /></label>
           <label class="field"><span>Nama Departemen *</span><input v-model="genericForm.name" required placeholder="Contoh: Logistik & Gudang" /></label>
           <label class="field"><span>Status</span><ModernSelect v-model="genericForm.active" :options="activeOptions" :searchable="false" /></label>
         </template>
@@ -719,14 +717,23 @@ onMounted(() => {
           <label class="field"><span>Status</span><ModernSelect v-model="genericForm.active" :options="activeOptions" :searchable="false" /></label>
         </template>
 
-        <template v-else-if="activeTab === 'suppliers' || activeTab === 'online_shops'">
+        <template v-else-if="activeTab === 'suppliers'">
+          <label class="field"><span>Nama Supplier *</span><input v-model="genericForm.name" required placeholder="Contoh: PT Mitra Safety" /></label>
           <div class="form-grid-2">
-            <label class="field"><span>{{ activeTab === 'online_shops' ? 'Kode Toko Online *' : 'Kode Supplier *' }}</span><input v-model="genericForm.code" required :placeholder="activeTab === 'online_shops' ? 'OL-04' : 'SUP-04'" /></label>
+            <label class="field"><span>Nama Kontak / PIC</span><input v-model="genericForm.contactName" placeholder="Nama PIC" /></label>
             <label class="field"><span>Telepon / CS</span><input v-model="genericForm.phone" placeholder="0812..." /></label>
           </div>
-          <label class="field"><span>{{ activeTab === 'online_shops' ? 'Nama Toko Online *' : 'Nama Supplier *' }}</span><input v-model="genericForm.name" required :placeholder="activeTab === 'online_shops' ? 'Contoh: Shopee (Official Safety)' : 'Contoh: PT Mitra Safety'" /></label>
-          <label class="field"><span>{{ activeTab === 'online_shops' ? 'Nama Akun / PIC' : 'Nama Kontak / PIC' }}</span><input v-model="genericForm.contactName" /></label>
-          <label class="field"><span>{{ activeTab === 'online_shops' ? 'Link / Platform / Keterangan' : 'Alamat' }}</span><textarea v-model="genericForm.address" rows="2" :placeholder="activeTab === 'online_shops' ? 'Contoh: shopee.co.id/toko-safety' : ''" /></label>
+          <label class="field"><span>Alamat</span><textarea v-model="genericForm.address" rows="2" placeholder="Alamat supplier" /></label>
+        </template>
+
+        <template v-else-if="activeTab === 'online_shops'">
+          <div class="form-grid-2">
+            <label class="field"><span>Nama Marketplace *</span><input v-model="genericForm.code" required placeholder="Contoh: Shopee, Tokopedia, Lazada" /></label>
+            <label class="field"><span>Telepon / CS</span><input v-model="genericForm.phone" placeholder="0812..." /></label>
+          </div>
+          <label class="field"><span>Nama Toko Online *</span><input v-model="genericForm.name" required placeholder="Contoh: Official Safety Store" /></label>
+          <label class="field"><span>Nama Akun / PIC</span><input v-model="genericForm.contactName" /></label>
+          <label class="field"><span>Link / Keterangan</span><textarea v-model="genericForm.address" rows="2" placeholder="Contoh: shopee.co.id/toko-safety" /></label>
         </template>
 
         <template v-else-if="activeTab === 'funders'">

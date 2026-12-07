@@ -6,7 +6,7 @@ import BaseModal from '@/components/BaseModal.vue'
 import ModernSelect from '@/components/ModernSelect.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import ReceiptModal, { type EditablePurchase } from '@/components/ReceiptModal.vue'
-import { api, attachmentUrl, conditionLabel, formatDate, formatNumber, getApiCacheVersion, variantLabel } from '@/lib/api'
+import { api, attachmentUrl, conditionLabel, formatCurrency, formatDate, formatNumber, getApiCacheVersion, variantLabel } from '@/lib/api'
 import { useToast } from '@/composables/useToast'
 import { useMasterStore } from '@/stores/master'
 
@@ -244,7 +244,12 @@ onActivated(() => {
                   <span class="status-pill safe">{{ row.procurements.procurement_no }}</span>
                   <small v-if="row.procurements.po_number" class="table-sub">PO: {{ row.procurements.po_number }}</small>
                 </template>
-                <span v-else class="tag-pill">Pembelian Langsung</span>
+                <template v-else>
+                  <span class="tag-pill">Pembelian Langsung</span>
+                  <small v-if="Number(row.total_paid || 0) > 0" class="table-sub" style="color:#0b7d72;font-weight:700;">
+                    Nominal: {{ formatCurrency(row.total_paid || 0) }}
+                  </small>
+                </template>
               </td>
               <td>
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -301,6 +306,9 @@ onActivated(() => {
           <div>
             <small>Sumber Dana &amp; Metode</small>
             <strong>{{ previewRow.funding_source === 'advanced' ? 'Talangan' : 'Kas Perusahaan' }} · {{ previewRow.payment_method === 'cash' ? 'Tunai' : 'Transfer' }}</strong>
+            <small v-if="!previewRow.procurements && Number(previewRow.total_paid || 0) > 0" style="display:block;color:#0b7d72;font-weight:700;margin-top:2px;">
+              Nominal: {{ formatCurrency(previewRow.total_paid || 0) }}
+            </small>
           </div>
         </div>
         <p class="muted-text" style="font-size:12.5px;"><strong>Keterangan:</strong> {{ previewRow.reason || '-' }}</p>

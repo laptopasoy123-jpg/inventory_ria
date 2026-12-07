@@ -12,13 +12,14 @@ import { api, conditionLabel, formatCurrency, formatDate, formatNumber, getApiCa
 import { flaticonAssets } from '@/lib/icons'
 import { useMasterStore } from '@/stores/master'
 
-type Flow = { unit: string; incoming: number; outgoing: number }
-type MonthFlow = Flow & { month: string }
+type Flow = { unit: string; incoming: number; outgoing: number; incomingTx?: number; outgoingTx?: number }
+type MonthFlow = { month: string; unit: string; incoming: number; outgoing: number }
 type Attention = { variant_id: string; code: string; name: string; size: string; unit: string; total_available: number; minimum_stock: number; stock_status: 'low' | 'out' }
 type ActiveProc = { id: string; procurement_no: string; po_number: string | null; supplier_name: string; total_ordered: number; total_received: number; progress_percent: number; status: string }
 type Dashboard = {
   itemTypes: number; stockByUnit: Array<{ unit: string; quantity: number }>;
   lowStockTypes: number; outStockTypes: number; purchaseCount: number;
+  incomingTxCount?: number; outgoingTxCount?: number;
   periodFlow: Flow[]; monthlyFlow: MonthFlow[]; attentionItems: Attention[];
   activeProcurements?: ActiveProc[]; activeProcurementCount?: number; pendingPaymentAmount?: number
 }
@@ -89,15 +90,36 @@ const activeFlow = computed(() => {
   if (selectedUnit.value === 'all') {
     const incoming = data.value.periodFlow.reduce((s, f) => s + Number(f.incoming || 0), 0)
     const outgoing = data.value.periodFlow.reduce((s, f) => s + Number(f.outgoing || 0), 0)
-    return { unit: 'unit', incoming, outgoing }
-  }
-  return (
-    data.value.periodFlow.find((item) => item.unit === selectedUnit.value) || {
-      unit: selectedUnit.value || 'unit',
-      incoming: 0,
-      outgoing: 0,
+    return {
+      unit: 'unit',
+      incoming,
+      outgoing,
+      incomingTx: Number(data.value.incomingTxCount ?? data.value.purchaseCount ?? 0),
+      outgoingTx: Number(data.value.outgoingTxCount ?? 0),
     }
-  )
+  }
+  const found = data.value.periodFlow.find((item) => item.unit === selectedUnit.value)
+  return {
+    unit: selectedUnit.value || 'unit',
+    incoming: Number(found?.incoming || 0),
+    outgoing: Number(found?.outgoing || 0),
+    incomingTx: Number(found?.incomingTx || 0),
+    outgoingTx: Number(found?.outgoingTx || 0),
+  }
+})
+
+const incomingBreakdownText = computed(() => {
+  const parts = data.value.periodFlow
+    .filter((f) => Number(f.incoming || 0) > 0)
+    .map((f) => `${formatNumber(f.incoming)} ${f.unit}`)
+  return parts.length ? parts.join(' · ') : 'Belum ada barang masuk'
+})
+
+const outgoingBreakdownText = computed(() => {
+  const parts = data.value.periodFlow
+    .filter((f) => Number(f.outgoing || 0) > 0)
+    .map((f) => `${formatNumber(f.outgoing)} ${f.unit}`)
+  return parts.length ? parts.join(' · ') : 'Belum ada barang keluar'
 })
 
 const chartRows = computed(() => {
@@ -216,21 +238,13 @@ async function openDashboardHistory(
         },
       }))
     } else if (kind === 'incoming') {
-      const [purRes, openRes] = await Promise.all([
-        api<{
-          data: Array<{
-            transaction_no: string; received_date: string; reason: string;
-            suppliers?: { name: string } | null;
-            purchase_items: Array<{ quantity: number; condition: string; item_variants?: { size: string; items?: { name: string; unit: string } | null } | null }>
-          }>
-        }>('/api/transactions/purchases'),
-        api<{
-          data: Array<{
-            transaction_no: string; recorded_at: string; officer_name: string; notes: string | null;
-            opening_stock_items: Array<{ quantity: number; condition: string; variant_id: string }>
-          }>
-        }>('/api/inventory/opening-stocks'),
-      ])
+      const purRes = await api<{
+        data: Array<{
+          transaction_no: string; received_date: string; reason: string;
+          suppliers?: { name: string } | null;
+          purchase_items: Array<{ quantity: number; condition: string; item_variants?: { size: string; items?: { name: string; unit: string } | null } | null }>
+        }>
+      }>('/api/transactions/purchases')
 
       const rows: Array<Record<string, HistoryCell>> = []
       for (const p of purRes.data) {
@@ -244,22 +258,6 @@ async function openDashboardHistory(
             item: { text: variantLabel({ name: it.item_variants?.items?.name || 'Barang', size: it.item_variants?.size }), sub: conditionLabel(it.condition) },
             qty: { text: `+${formatNumber(it.quantity)} ${unit}`, pill: 'plus' },
             note: p.reason || '-',
-          })
-        }
-      }
-      const varMap = new Map(master.variants.map((v) => [v.variant_id, v]))
-      for (const op of openRes.data) {
-        if (!matchesActivePeriod(op.recorded_at)) continue
-        for (const it of op.opening_stock_items ?? []) {
-          const v = varMap.get(it.variant_id)
-          const unit = v?.unit || 'unit'
-          if (selectedUnit.value !== 'all' && unit !== selectedUnit.value) continue
-          rows.push({
-            date: formatDate(op.recorded_at),
-            doc: { text: op.transaction_no, sub: `Stok Awal · ${op.officer_name}`, strong: true },
-            item: { text: v ? variantLabel(v) : 'Barang APD', sub: conditionLabel(it.condition) },
-            qty: { text: `+${formatNumber(it.quantity)} ${unit}`, pill: 'plus' },
-            note: op.notes || 'Stok awal',
           })
         }
       }
@@ -423,15 +421,20 @@ async function load(force = false) {
   try {
     const m = now.getMonth() + 1
     const y = validYear.value
-    const [response, procRes, movRes] = await Promise.all([
+    const [response, procRes, purRes, movRes] = await Promise.all([
       api<{ data: Dashboard }>(`/api/dashboard?period=${period.value}&month=${m}&year=${y}`),
       api<{ data: Array<{ status: string; total_amount: number; procurement_date?: string }> }>('/api/procurements').catch(() => ({ data: [] })),
+      api<{ data: Array<{ procurement_id?: string | null; total_paid?: number; received_date?: string }> }>('/api/transactions/purchases').catch(() => ({ data: [] })),
       api<{ data: typeof recentMovements.value }>('/api/inventory/movements?limit=6').catch(() => ({ data: [] })),
     ])
     data.value = response.data
-    totalRecordedNominal.value = procRes.data
+    const poNominal = procRes.data
       .filter((p) => p.status !== 'cancelled' && matchesActivePeriod(p.procurement_date))
       .reduce((s, p) => s + Number(p.total_amount || 0), 0)
+    const directNominal = purRes.data
+      .filter((d) => !d.procurement_id && matchesActivePeriod(d.received_date))
+      .reduce((s, d) => s + Number(d.total_paid || 0), 0)
+    totalRecordedNominal.value = poNominal + directNominal
     recentMovements.value = movRes.data
     lastCacheVer = getApiCacheVersion()
   } catch (e) {
@@ -558,9 +561,9 @@ watch(selectedYear, (val) => {
         @click="openDashboardHistory('available')"
       />
       <StatCard
-        label="Total Barang Masuk"
-        :value="`+${formatNumber(activeFlow.incoming)} ${activeFlow.unit}`"
-        :hint="`Periode: ${periodLabelText} · Klik riwayat`"
+        label="Barang Masuk"
+        :value="selectedUnit === 'all' ? `${formatNumber(activeFlow.incomingTx)} transaksi` : `+${formatNumber(activeFlow.incoming)} ${activeFlow.unit}`"
+        :hint="selectedUnit === 'all' ? incomingBreakdownText : `${formatNumber(activeFlow.incomingTx)} transaksi · ${periodLabelText}`"
         value-tone="teal"
         :icon="ArrowDownToLine"
         :flaticon-icon="flaticonAssets.box"
@@ -568,9 +571,9 @@ watch(selectedYear, (val) => {
         @click="openDashboardHistory('incoming')"
       />
       <StatCard
-        label="Total Barang Keluar"
-        :value="`-${formatNumber(activeFlow.outgoing)} ${activeFlow.unit}`"
-        :hint="`Periode: ${periodLabelText} · Klik riwayat`"
+        label="Barang Keluar"
+        :value="selectedUnit === 'all' ? `${formatNumber(activeFlow.outgoingTx)} transaksi` : `-${formatNumber(activeFlow.outgoing)} ${activeFlow.unit}`"
+        :hint="selectedUnit === 'all' ? outgoingBreakdownText : `${formatNumber(activeFlow.outgoingTx)} transaksi · ${periodLabelText}`"
         :icon="ArrowUpFromLine"
         :flaticon-icon="flaticonAssets.shield"
         clickable

@@ -149,7 +149,7 @@ const unifiedRows = computed<UnifiedTxRow[]>(() => {
         fundingLabel: d.funding_source === 'advanced' ? 'Talangan Langsung' : 'Pembelian Langsung',
         paymentMethod: d.payment_method || 'transfer',
         methodLabel: d.payment_method === 'cash' ? 'Tunai / Kas' : 'Transfer Bank',
-        amount: null,
+        amount: Number(d.total_paid || 0) > 0 ? Number(d.total_paid) : null,
         note: `${d.reason || 'Pembelian langsung'} (${totalItems} item)`,
         directRecord: d,
       }
@@ -251,11 +251,13 @@ watch([sourceTab, search, vendorFilter, fundingFilter, methodFilter, dateFrom, d
 function openStatHistory(kind: 'all' | 'po' | 'non_po' | 'nominal') {
   statModalOpen.value = true
   const list =
-    kind === 'po' || kind === 'nominal'
+    kind === 'po'
       ? unifiedRows.value.filter((r) => r.source === 'po')
       : kind === 'non_po'
         ? unifiedRows.value.filter((r) => r.source === 'non_po')
-        : unifiedRows.value
+        : kind === 'nominal'
+          ? unifiedRows.value.filter((r) => Number(r.amount || 0) > 0)
+          : unifiedRows.value
 
   statModalTitle.value =
     kind === 'po'
@@ -267,7 +269,7 @@ function openStatHistory(kind: 'all' | 'po' | 'non_po' | 'nominal') {
           : 'History Semua Transaksi Pembayaran'
   statModalSubtitle.value =
     kind === 'nominal'
-      ? `Total nominal terjaring: ${formatCurrency(totalRecordedNominal.value)} dari ${list.length} transaksi PO`
+      ? `Total nominal terjaring: ${formatCurrency(totalRecordedNominal.value)} dari ${list.length} transaksi (PO & Non-PO)`
       : `Menampilkan ${list.length} transaksi otomatis dari Pengadaan & Barang Masuk`
   statModalEmpty.value = 'Belum ada history pembayaran pada kategori ini.'
   statModalColumns.value = [
@@ -655,7 +657,7 @@ onActivated(() => {
             <ModernSelect v-model="poEditForm.paymentMethod" :options="[{ value: 'transfer', label: 'Transfer Bank' }, { value: 'cash', label: 'Tunai / Kas' }]" :searchable="false" />
           </label>
           <label class="field"><span>Total Nominal (Rp) *</span>
-            <input v-model.number="poEditForm.totalAmount" type="number" min="0" step="100" required />
+            <input v-model.number="poEditForm.totalAmount" type="number" min="0" step="1" required />
           </label>
         </div>
         <label v-if="poEditForm.fundingSource === 'advanced'" class="field"><span>Pihak Penalang *</span>

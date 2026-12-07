@@ -236,6 +236,16 @@ export class LocalInventoryService implements InventoryService {
     }
   }
 
+  private extractQcf(docKey?: string | null): string | null {
+    const s = String(docKey || '').trim()
+    return s.startsWith('qcf:') ? s.slice(4).trim() || null : null
+  }
+
+  private encodeQcf(qcfNumber?: string | null): string | null {
+    const clean = (qcfNumber || '').trim()
+    return clean ? `qcf:${clean}` : null
+  }
+
   private enrichProcurement(state: LocalState, p: LocalState['procurements'][number]) {
     const sup = state.suppliers.find((s) => s.id === p.supplier_id)
     const dept = p.department_id ? state.departments.find((d) => d.id === p.department_id) : null
@@ -248,6 +258,7 @@ export class LocalInventoryService implements InventoryService {
       .reduce((s, pay) => s + Number(pay.amount), 0)
     return {
       ...p,
+      qcf_number: this.extractQcf(p.document_key),
       supplier_name: sup?.name ?? '-',
       supplier_code: sup?.code ?? '-',
       vendor_type: sup?.vendor_type ?? 'supplier',
@@ -275,14 +286,14 @@ export class LocalInventoryService implements InventoryService {
     }
     const stockByUnit = [...unitTotalsMap.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([unit, quantity]) => ({ unit, quantity }))
 
-    const start = period === 'year' ? new Date(year, 0, 1) : new Date(year, month - 1, 1)
-    const end = period === 'year' ? new Date(year + 1, 0, 1) : new Date(year, month, 1)
+    const yearPrefix = `${year}-`
+    const monthPrefix = `${year}-${String(month).padStart(2, '0')}`
     const inPeriod = (iso: string) => {
       if (period === 'all') return true
-      const d = new Date(iso)
-      return d >= start && d < end
+      const d = String(iso || '').slice(0, 10)
+      if (period === 'year') return d.startsWith(yearPrefix)
+      return d.startsWith(monthPrefix)
     }
-    const purchaseCount = state.purchases.filter((p) => inPeriod(p.received_date)).length
 
     const units = [...new Set(state.items.filter((i) => i.active).map((i) => i.unit))].sort()
     const variantUnit = new Map<string, string>()
@@ -291,32 +302,56 @@ export class LocalInventoryService implements InventoryService {
       if (it) variantUnit.set(v.id, it.unit)
     }
 
-    const periodFlow = units.map((unit) => {
-      let incoming = 0
-      let outgoing = 0
-      for (const sm of state.stock_movements) {
-        if (variantUnit.get(sm.variant_id) !== unit) continue
-        if (!inPeriod(sm.occurred_at)) continue
-        if (sm.quantity_delta > 0 && (sm.movement_type === 'receipt' || sm.movement_type === 'opening_stock')) incoming += sm.quantity_delta
-        if (sm.quantity_delta < 0 && sm.movement_type === 'issuance') outgoing += Math.abs(sm.quantity_delta)
+    const flowMap = new Map<string, { unit: string; incoming: number; outgoing: number; incomingTx: number; outgoingTx: number }>()
+    const ensureUnit = (u: string) => {
+      let cur = flowMap.get(u)
+      if (!cur) { cur = { unit: u, incoming: 0, outgoing: 0, incomingTx: 0, outgoingTx: 0 }; flowMap.set(u, cur) }
+      return cur
+    }
+    let incomingTxCount = 0
+    for (const pur of state.purchases) {
+      if (!inPeriod(pur.received_date)) continue
+      incomingTxCount += 1
+      const seen = new Set<string>()
+      for (const it of pur.items) {
+        const u = variantUnit.get(it.variant_id) || 'pcs'
+        ensureUnit(u).incoming += Number(it.quantity || 0)
+        seen.add(u)
       }
-      return { unit, incoming, outgoing }
-    })
+      for (const u of seen) ensureUnit(u).incomingTx += 1
+    }
+    let outgoingTxCount = 0
+    for (const iss of state.issuances) {
+      if (!inPeriod(iss.issued_at)) continue
+      outgoingTxCount += 1
+      const seen = new Set<string>()
+      for (const it of iss.items) {
+        const u = variantUnit.get(it.variant_id) || 'pcs'
+        ensureUnit(u).outgoing += Number(it.quantity || 0)
+        seen.add(u)
+      }
+      for (const u of seen) ensureUnit(u).outgoingTx += 1
+    }
+    const periodFlow = [...flowMap.values()].sort((a, b) => a.unit.localeCompare(b.unit))
 
     const monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
     const monthlyFlow: Array<{ month: string; unit: string; incoming: number; outgoing: number }> = []
     for (let m = 0; m < 12; m++) {
-      const ms = new Date(year, m, 1)
-      const me = new Date(year, m + 1, 1)
+      const mp = `${year}-${String(m + 1).padStart(2, '0')}`
       for (const unit of units) {
         let incoming = 0
         let outgoing = 0
-        for (const sm of state.stock_movements) {
-          if (variantUnit.get(sm.variant_id) !== unit) continue
-          const d = new Date(sm.occurred_at)
-          if (d < ms || d >= me) continue
-          if (sm.quantity_delta > 0 && (sm.movement_type === 'receipt' || sm.movement_type === 'opening_stock')) incoming += sm.quantity_delta
-          if (sm.quantity_delta < 0 && sm.movement_type === 'issuance') outgoing += Math.abs(sm.quantity_delta)
+        for (const pur of state.purchases) {
+          if (!String(pur.received_date || '').startsWith(mp)) continue
+          for (const it of pur.items) {
+            if (variantUnit.get(it.variant_id) === unit) incoming += Number(it.quantity || 0)
+          }
+        }
+        for (const iss of state.issuances) {
+          if (!String(iss.issued_at || '').startsWith(mp)) continue
+          for (const it of iss.items) {
+            if (variantUnit.get(it.variant_id) === unit) outgoing += Number(it.quantity || 0)
+          }
         }
         monthlyFlow.push({ month: monthLabels[m]!, unit, incoming, outgoing })
       }
@@ -336,7 +371,9 @@ export class LocalInventoryService implements InventoryService {
       stockByUnit,
       lowStockTypes,
       outStockTypes,
-      purchaseCount,
+      purchaseCount: incomingTxCount,
+      incomingTxCount,
+      outgoingTxCount,
       periodFlow,
       monthlyFlow,
       attentionItems,
@@ -396,16 +433,19 @@ export class LocalInventoryService implements InventoryService {
 
   async saveDepartment(id: string | null, input: DepartmentInput) {
     const state = await this.load()
-    const dup = state.departments.find((d) => d.id !== id && (d.code.toLowerCase() === input.code.toLowerCase() || d.name.toLowerCase() === input.name.toLowerCase()))
-    if (dup) throw new Error('Duplicate key: Kode atau nama departemen sudah ada')
+    const dup = state.departments.find((d) => d.id !== id && d.name.toLowerCase() === input.name.toLowerCase())
+    if (dup) throw new Error('Duplicate key: Nama departemen sudah ada')
     if (id) {
       const row = state.departments.find((d) => d.id === id)
       if (!row) throw new Error('Departemen tidak ditemukan')
-      Object.assign(row, input)
+      row.name = input.name
+      row.active = input.active
+      if (input.code?.trim()) row.code = input.code.trim()
       await this.save(state)
       return row
     }
-    const row = { id: crypto.randomUUID(), ...input, created_at: new Date().toISOString() }
+    const code = input.code?.trim() || `DEPT-${crypto.randomUUID().slice(0, 6).toUpperCase()}`
+    const row = { id: crypto.randomUUID(), code, name: input.name, active: input.active, created_at: new Date().toISOString() }
     state.departments.push(row)
     await this.save(state)
     return row
@@ -413,23 +453,25 @@ export class LocalInventoryService implements InventoryService {
 
   async saveSupplier(id: string | null, input: SupplierInput) {
     const state = await this.load()
-    const dup = state.suppliers.find((s) => s.id !== id && s.code.toLowerCase() === input.code.toLowerCase())
-    if (dup) throw new Error('Duplicate key: Kode supplier / toko online sudah ada')
+    const vendorType = input.vendorType ?? 'supplier'
+    const existingRow = id ? state.suppliers.find((s) => s.id === id) : null
+    const code = vendorType === 'online_shop'
+      ? (input.code?.trim() || 'Marketplace')
+      : (input.code?.trim() || existingRow?.code || `SUP-${crypto.randomUUID().slice(0, 6).toUpperCase()}`)
     const mapped = {
-      code: input.code,
+      code,
       name: input.name,
-      vendor_type: input.vendorType ?? 'supplier',
+      vendor_type: vendorType,
       contact_name: input.contactName ?? null,
       phone: input.phone ?? null,
       address: input.address ?? null,
       active: input.active,
     }
     if (id) {
-      const row = state.suppliers.find((s) => s.id === id)
-      if (!row) throw new Error('Supplier tidak ditemukan')
-      Object.assign(row, mapped)
+      if (!existingRow) throw new Error('Supplier tidak ditemukan')
+      Object.assign(existingRow, mapped)
       await this.save(state)
-      return row
+      return existingRow
     }
     const row = { id: crypto.randomUUID(), ...mapped, created_at: new Date().toISOString() }
     state.suppliers.push(row)
@@ -830,7 +872,7 @@ export class LocalInventoryService implements InventoryService {
       payment_status: 'unpaid',
       reimbursement_status: input.fundingSource === 'advanced' ? 'not_submitted' : null,
       status: 'ordered',
-      document_key: input.documentKey ?? null,
+      document_key: input.qcfNumber !== undefined ? this.encodeQcf(input.qcfNumber) : (input.documentKey ?? null),
       notes: input.notes ?? null,
       created_at: new Date().toISOString(),
       items: consolidatedItems.map((item) => ({
@@ -899,6 +941,7 @@ export class LocalInventoryService implements InventoryService {
     proc.expected_date = input.expectedDate ? new Date(input.expectedDate).toISOString().slice(0, 10) : null
     proc.pr_number = input.prNumber ?? null
     proc.po_number = input.poNumber ?? null
+    if (input.qcfNumber !== undefined) proc.document_key = this.encodeQcf(input.qcfNumber)
     proc.department_id = input.departmentId ?? null
     proc.supplier_id = input.supplierId
     proc.reason = input.reason
@@ -1399,6 +1442,10 @@ export class LocalInventoryService implements InventoryService {
     pur.received_date = new Date(input.receivedDate).toISOString().slice(0, 10)
     pur.supplier_id = input.supplierId || nextProc?.supplier_id || pur.supplier_id
     pur.reason = input.reason || nextProc?.reason || pur.reason
+    pur.total_paid = Number(input.totalPaid ?? pur.total_paid ?? 0)
+    pur.funding_source = input.fundingSource ?? pur.funding_source
+    pur.payment_method = input.paymentMethod ?? pur.payment_method
+    pur.funder_id = input.fundingSource === 'advanced' ? (input.funderId ?? null) : null
     pur.billing_proof_key = input.billingProofKey ?? pur.billing_proof_key
     pur.items = items
 

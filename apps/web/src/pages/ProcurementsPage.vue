@@ -28,6 +28,7 @@ interface ProcurementRow {
   procurement_date: string
   expected_date: string | null
   pr_number: string | null
+  qcf_number?: string | null
   department_id?: string | null
   department_name: string | null
   supplier_id?: string
@@ -78,6 +79,7 @@ const form = reactive({
   expectedDate: '',
   prNumber: '',
   poNumber: '',
+  qcfNumber: '',
   departmentId: '',
   supplierId: '',
   reason: '',
@@ -180,6 +182,7 @@ const filteredRows = computed(() => {
       r.procurement_no.toLowerCase().includes(q) ||
       (r.po_number || '').toLowerCase().includes(q) ||
       (r.pr_number || '').toLowerCase().includes(q) ||
+      (r.qcf_number || '').toLowerCase().includes(q) ||
       r.supplier_name.toLowerCase().includes(q) ||
       r.reason.toLowerCase().includes(q) ||
       r.items.some((it) => (it.item_variants?.items?.name || '').toLowerCase().includes(q))
@@ -293,6 +296,7 @@ async function openCreateModal() {
   form.expectedDate = ''
   form.prNumber = ''
   form.poNumber = ''
+  form.qcfNumber = ''
   form.reason = ''
   form.fundingSource = 'company'
   form.paymentMethod = 'transfer'
@@ -319,6 +323,7 @@ async function openEditModal(row: ProcurementRow) {
   form.expectedDate = row.expected_date ? row.expected_date.slice(0, 10) : ''
   form.prNumber = row.pr_number || ''
   form.poNumber = row.po_number || ''
+  form.qcfNumber = row.qcf_number || ''
   form.departmentId = row.department_id || ''
   const matchedSup = master.suppliers.find((s) => s.id === row.supplier_id)
   vendorKind.value = (matchedSup?.vendor_type || row.vendor_type) === 'online_shop' ? 'online_shop' : 'supplier'
@@ -361,6 +366,7 @@ async function submitProcurement() {
         expectedDate: form.expectedDate || null,
         prNumber: form.prNumber || null,
         poNumber: form.poNumber || null,
+        qcfNumber: form.qcfNumber || null,
         departmentId: form.departmentId || null,
         supplierId: form.supplierId,
         reason: form.reason,
@@ -669,6 +675,10 @@ onActivated(() => {
               <td>
                 <strong>{{ row.procurement_no }}</strong>
                 <small class="table-sub">{{ formatDate(row.procurement_date) }} <span v-if="row.po_number">· PO: {{ row.po_number }}</span></small>
+                <div v-if="row.pr_number || row.qcf_number" class="tag-group" style="margin-top:4px;">
+                  <span v-if="row.pr_number" class="tag-pill">PR: {{ row.pr_number }}</span>
+                  <span v-if="row.qcf_number" class="tag-pill">QCF: {{ row.qcf_number }}</span>
+                </div>
               </td>
               <td>
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -787,13 +797,22 @@ onActivated(() => {
           </button>
         </div>
 
-        <div class="form-grid-2">
-          <label class="field"><span>{{ vendorKind === 'online_shop' ? 'Pilih Toko Online *' : 'Pilih Supplier *' }}</span>
-            <ModernSelect v-model="form.supplierId" :options="modalVendorOptions" required />
+        <label class="field"><span>{{ vendorKind === 'online_shop' ? 'Pilih Toko Online *' : 'Pilih Supplier *' }}</span>
+          <ModernSelect v-model="form.supplierId" :options="modalVendorOptions" required />
+        </label>
+
+        <div class="form-grid-3">
+          <label class="field">
+            <span>No. PO <small style="font-weight:500;color:#687686;">(Otomatis jika kosong)</small></span>
+            <input v-model="form.poNumber" placeholder="Otomatis: PO-YYYYMM-..." />
           </label>
           <label class="field">
-            <span>Nomor PO / Pesanan <small style="font-weight:500;color:#687686;">(Otomatis jika dikosongkan)</small></span>
-            <input v-model="form.poNumber" placeholder="Otomatis dibuat: PO-YYYYMM-..." />
+            <span>No. PR</span>
+            <input v-model="form.prNumber" placeholder="Contoh: PR-2026-001" />
+          </label>
+          <label class="field">
+            <span>No. QCF</span>
+            <input v-model="form.qcfNumber" placeholder="Contoh: QCF-2026-001" />
           </label>
         </div>
 
@@ -850,7 +869,7 @@ onActivated(() => {
                   <span>Harga Satuan (per {{ variantInfo(line.variantId)?.unit || 'unit' }})</span>
                   <div class="price-input-wrap">
                     <span class="price-prefix">Rp</span>
-                    <input v-model.number="line.unitPrice" type="number" min="0" step="100" placeholder="0" />
+                    <input v-model.number="line.unitPrice" type="number" min="0" step="1" placeholder="0" />
                   </div>
                   <small class="price-formatted-hint">{{ formatCurrency(line.unitPrice || 0) }} / {{ variantInfo(line.variantId)?.unit || 'unit' }}</small>
                 </label>
@@ -885,6 +904,11 @@ onActivated(() => {
           <div><small>Supplier</small><strong>{{ detail.supplier_name }}</strong></div>
           <div><small>Progress Barang</small><strong>{{ detail.progress_percent }}% ({{ detail.total_received }}/{{ detail.total_ordered }})</strong></div>
           <div><small>Total Nilai Pengadaan</small><strong>{{ formatCurrency(detail.total_amount) }}</strong></div>
+        </div>
+        <div v-if="detail.po_number || detail.pr_number || detail.qcf_number" class="tag-group">
+          <span v-if="detail.po_number" class="tag-pill">No. PO: {{ detail.po_number }}</span>
+          <span v-if="detail.pr_number" class="tag-pill">No. PR: {{ detail.pr_number }}</span>
+          <span v-if="detail.qcf_number" class="tag-pill">No. QCF: {{ detail.qcf_number }}</span>
         </div>
         <div v-if="detail.notes" class="inline-alert" :style="detail.status === 'cancelled' ? 'background:#fef2f2;color:#991b1b;border:1px solid #fecaca;margin:0;' : 'margin:0;'">
           <strong>Catatan / Keterangan:</strong> {{ detail.notes }}

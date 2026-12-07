@@ -3,7 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { CheckCheck, PackageCheck, Plus, Search, ShoppingBag, Trash2, Truck, Upload } from '@lucide/vue'
 import BaseModal from './BaseModal.vue'
 import ModernSelect from './ModernSelect.vue'
-import { api, attachmentUrl, formatNumber, generateUuid, uploadAttachment, variantLabel } from '@/lib/api'
+import { api, attachmentUrl, formatCurrency, formatNumber, generateUuid, uploadAttachment, variantLabel } from '@/lib/api'
 import { itemFlaticonIcon } from '@/lib/icons'
 import { useToast } from '@/composables/useToast'
 import { useMasterStore } from '@/stores/master'
@@ -48,6 +48,7 @@ export interface EditablePurchase {
   funding_source: 'company' | 'advanced'
   payment_method?: 'cash' | 'transfer'
   funder_id?: string | null
+  total_paid?: number
   billing_proof_key?: string | null
   purchase_items: Array<{
     id: string
@@ -102,6 +103,7 @@ const form = reactive({
   fundingSource: 'company' as 'company' | 'advanced',
   paymentMethod: 'transfer' as 'cash' | 'transfer',
   funderId: '',
+  totalPaid: 0,
   billingProofKey: '',
   receiverNameDefault: '',
   lines: [] as ReceiptLine[],
@@ -179,7 +181,23 @@ const officerOptions = computed(() =>
 )
 
 const directVendorOptions = computed(() =>
-  filteredDirectVendors.value.map((s) => ({ value: s.id, label: s.name, badge: s.code })),
+  filteredDirectVendors.value.map((s) => ({
+    value: s.id,
+    label: s.name,
+    badge: s.vendor_type === 'online_shop' ? (s.code || 'Marketplace') : undefined,
+  })),
+)
+
+const fundingOptions = [
+  { value: 'company', label: 'Kas Perusahaan' },
+  { value: 'advanced', label: 'Talangan (Reimbursement)' },
+]
+const payMethodOptions = [
+  { value: 'transfer', label: 'Transfer Bank' },
+  { value: 'cash', label: 'Tunai / Kas' },
+]
+const funderOptions = computed(() =>
+  master.funders.map((f) => ({ value: f.id, label: f.name, sublabel: f.notes || undefined })),
 )
 
 const variantOptions = computed(() =>
@@ -320,6 +338,7 @@ watch(() => props.open, async (val) => {
     form.fundingSource = ep.funding_source || 'company'
     form.paymentMethod = ep.payment_method || 'transfer'
     form.funderId = ep.funder_id || ''
+    form.totalPaid = Number(ep.total_paid || 0)
     form.billingProofKey = ep.billing_proof_key || ''
     form.receiverNameDefault = ep.purchase_items[0]?.receiver_name || form.receiverNameDefault
     form.lines = ep.purchase_items.map((it) => ({
@@ -351,7 +370,8 @@ watch(() => props.open, async (val) => {
   form.reason = ''
   form.fundingSource = 'company'
   form.paymentMethod = 'transfer'
-  form.funderId = ''
+  form.funderId = master.funders[0]?.id || ''
+  form.totalPaid = 0
   if (mode.value === 'direct') addDirectLine()
 })
 
@@ -399,7 +419,7 @@ async function submit() {
         fundingSource: form.fundingSource,
         paymentMethod: form.paymentMethod,
         funderId: form.fundingSource === 'advanced' ? form.funderId : null,
-        totalPaid: 0,
+        totalPaid: mode.value === 'direct' ? Number(form.totalPaid || 0) : 0,
         billingProofKey: form.billingProofKey || null,
         items: activeLines.map((l) => ({
           procurementItemId: l.procurementItemId || null,
@@ -553,10 +573,32 @@ async function submit() {
             <ModernSelect v-model="form.supplierId" :options="directVendorOptions" required />
           </label>
           <label class="field">
-            <span>Keperluan / Keterangan *</span>
-            <input v-model="form.reason" required placeholder="Contoh: Beli sarung tangan di Shopee / supplier luar pengadaan" />
+            <span>Nominal Pembelian (Rp)</span>
+            <div class="price-input-wrap">
+              <span class="price-prefix">Rp</span>
+              <input v-model.number="form.totalPaid" type="number" min="0" step="1" placeholder="0" />
+            </div>
+            <small class="price-formatted-hint">{{ formatCurrency(form.totalPaid || 0) }} · otomatis tercatat di History Pembayaran</small>
           </label>
         </div>
+        <div :class="form.fundingSource === 'advanced' ? 'form-grid-3' : 'form-grid-2'">
+          <label class="field">
+            <span>Sumber Dana</span>
+            <ModernSelect v-model="form.fundingSource" :options="fundingOptions" :searchable="false" />
+          </label>
+          <label class="field">
+            <span>Metode Pembayaran</span>
+            <ModernSelect v-model="form.paymentMethod" :options="payMethodOptions" :searchable="false" />
+          </label>
+          <label v-if="form.fundingSource === 'advanced'" class="field">
+            <span>Pihak Penalang *</span>
+            <ModernSelect v-model="form.funderId" :options="funderOptions" required />
+          </label>
+        </div>
+        <label class="field">
+          <span>Keperluan / Keterangan *</span>
+          <input v-model="form.reason" required placeholder="Contoh: Beli sarung tangan di Shopee / supplier luar pengadaan" />
+        </label>
       </div>
 
       <!-- Items table inside modal -->

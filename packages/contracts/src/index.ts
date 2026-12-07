@@ -23,13 +23,13 @@ export const categorySchema = z.object({
 })
 
 export const departmentSchema = z.object({
-  code: z.string().trim().min(1).max(30),
+  code: z.string().trim().max(30).optional().default(''),
   name: z.string().trim().min(2).max(120),
   active: z.boolean().default(true),
 })
 
 export const supplierSchema = z.object({
-  code: z.string().trim().min(1).max(30),
+  code: z.string().trim().max(80).optional().default(''),
   name: z.string().trim().min(2).max(160),
   vendorType: z.enum(['supplier', 'online_shop']).default('supplier'),
   contactName: z.string().trim().max(120).nullable().optional(),
@@ -99,6 +99,7 @@ export const procurementSchema = z.object({
   expectedDate: z.coerce.date().nullable().optional(),
   prNumber: z.string().trim().max(80).nullable().optional(),
   poNumber: z.string().trim().max(80).nullable().optional(),
+  qcfNumber: z.string().trim().max(80).nullable().optional(),
   departmentId: z.string().uuid().nullable().optional(),
   supplierId: z.string().uuid(),
   reason: z.string().trim().min(3).max(1000),

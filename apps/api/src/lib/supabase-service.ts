@@ -104,8 +104,28 @@ export class SupabaseInventoryService implements InventoryService {
     return `${prefix}${String(maxSeq + 1).padStart(5, '0')}`
   }
 
+  private extractQcf(docKey?: unknown): string | null {
+    const s = String(docKey || '').trim()
+    return s.startsWith('qcf:') ? s.slice(4).trim() || null : null
+  }
+
+  private encodeQcf(qcfNumber?: string | null): string | null {
+    const clean = (qcfNumber || '').trim()
+    return clean ? `qcf:${clean}` : null
+  }
+
+  private cleanMarketplaceCode(code?: unknown): string {
+    return String(code || '').replace(/\s·\s[a-z0-9]{4}$/i, '').trim()
+  }
+
+  private makeAutoCode(prefix: string, name: string): string {
+    const slug = name.toUpperCase().replace(/[^A-Z0-9]+/g, '').slice(0, 5) || 'ITEM'
+    const rand = crypto.randomUUID().replace(/-/g, '').slice(0, 4).toUpperCase()
+    return `${prefix}-${slug}-${rand}`
+  }
+
   async getDashboard(month: number, year: number, period: 'all' | 'year' | 'month' = 'all'): Promise<Record<string, unknown>> {
-    const [rpcRes, procsRes, unpaidRes, movRes] = await Promise.all([
+    const [rpcRes, procsRes, unpaidRes, purchasesRes, issuancesRes] = await Promise.all([
       this.db.rpc('dashboard_summary', { p_month: month, p_year: year }),
       this.db
         .from('procurement_progress_view')
@@ -118,13 +138,14 @@ export class SupabaseInventoryService implements InventoryService {
         .select('remaining_amount')
         .neq('status', 'cancelled')
         .neq('payment_status', 'paid'),
-      period !== 'month'
-        ? this.db
-            .from('stock_movements')
-            .select('quantity_delta, movement_type, occurred_at, item_variants(items(unit))')
-            .in('movement_type', ['opening_stock', 'receipt', 'issuance'])
-            .limit(5000)
-        : Promise.resolve({ data: null, error: null }),
+      this.db
+        .from('purchases')
+        .select('id, received_date, purchase_items(quantity, item_variants(items(unit)))')
+        .limit(5000),
+      this.db
+        .from('issuances')
+        .select('id, issued_at, issuance_items(quantity, item_variants(items(unit)))')
+        .limit(5000),
     ])
     if (rpcRes.error) throw rpcRes.error
     const baseData = (rpcRes.data as Record<string, unknown>) || {}
@@ -133,34 +154,109 @@ export class SupabaseInventoryService implements InventoryService {
       0,
     )
 
-    let periodFlow = baseData.periodFlow as Array<{ unit: string; incoming: number; outgoing: number }> | undefined
-    if (period !== 'month' && Array.isArray(movRes.data)) {
-      const flowMap = new Map<string, { unit: string; incoming: number; outgoing: number }>()
-      const yearPrefix = `${year}-`
-      for (const sm of movRes.data as Array<{
-        quantity_delta: number
-        movement_type: string
-        occurred_at: string
-        item_variants?: { items?: { unit?: string } | null } | null
-      }>) {
-        if (period === 'year' && !String(sm.occurred_at || '').startsWith(yearPrefix)) continue
-        const unit = sm.item_variants?.items?.unit || 'pcs'
-        const cur = flowMap.get(unit) ?? { unit, incoming: 0, outgoing: 0 }
-        const delta = Number(sm.quantity_delta || 0)
-        if (delta > 0 && (sm.movement_type === 'receipt' || sm.movement_type === 'opening_stock')) {
-          cur.incoming += delta
-        } else if (delta < 0 && sm.movement_type === 'issuance') {
-          cur.outgoing += Math.abs(delta)
-        }
-        flowMap.set(unit, cur)
-      }
-      periodFlow = [...flowMap.values()].sort((a, b) => a.unit.localeCompare(b.unit))
+    const yearPrefix = `${year}-`
+    const monthPrefix = `${year}-${String(month).padStart(2, '0')}`
+    const inPeriod = (dateStr?: string | null) => {
+      if (period === 'all') return true
+      const d = String(dateStr || '').slice(0, 10)
+      if (period === 'year') return d.startsWith(yearPrefix)
+      return d.startsWith(monthPrefix)
     }
+
+    type TxItemRow = { quantity: number; item_variants?: { items?: { unit?: string } | null } | null }
+    const purchasesList = (purchasesRes.data ?? []) as Array<{ id: string; received_date: string; purchase_items?: TxItemRow[] }>
+    const issuancesList = (issuancesRes.data ?? []) as Array<{ id: string; issued_at: string; issuance_items?: TxItemRow[] }>
+
+    const flowMap = new Map<string, { unit: string; incoming: number; outgoing: number; incomingTx: number; outgoingTx: number }>()
+    const ensureUnit = (unit: string) => {
+      let entry = flowMap.get(unit)
+      if (!entry) {
+        entry = { unit, incoming: 0, outgoing: 0, incomingTx: 0, outgoingTx: 0 }
+        flowMap.set(unit, entry)
+      }
+      return entry
+    }
+
+    let incomingTxCount = 0
+    for (const pur of purchasesList) {
+      if (!inPeriod(pur.received_date)) continue
+      incomingTxCount += 1
+      const seenUnits = new Set<string>()
+      for (const it of pur.purchase_items ?? []) {
+        const unit = it.item_variants?.items?.unit || 'pcs'
+        const cur = ensureUnit(unit)
+        cur.incoming += Number(it.quantity || 0)
+        seenUnits.add(unit)
+      }
+      for (const u of seenUnits) ensureUnit(u).incomingTx += 1
+    }
+
+    let outgoingTxCount = 0
+    for (const iss of issuancesList) {
+      if (!inPeriod(iss.issued_at)) continue
+      outgoingTxCount += 1
+      const seenUnits = new Set<string>()
+      for (const it of iss.issuance_items ?? []) {
+        const unit = it.item_variants?.items?.unit || 'pcs'
+        const cur = ensureUnit(unit)
+        cur.outgoing += Number(it.quantity || 0)
+        seenUnits.add(unit)
+      }
+      for (const u of seenUnits) ensureUnit(u).outgoingTx += 1
+    }
+
+    const periodFlow = [...flowMap.values()].sort((a, b) => a.unit.localeCompare(b.unit))
+
+    // Rebuild clean monthlyFlow for the active year from actual purchases & issuances (excluding deleted ghost rows)
+    const monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+    const stockUnits = Array.isArray(baseData.stockByUnit)
+      ? (baseData.stockByUnit as Array<{ unit: string }>).map((x) => x.unit)
+      : []
+    const allUnits = [...new Set([...stockUnits, ...flowMap.keys()])].sort()
+    const monthlyMap = new Map<string, { month: string; unit: string; incoming: number; outgoing: number }>()
+    for (const ml of monthLabels) {
+      for (const unit of allUnits) {
+        monthlyMap.set(`${ml}|${unit}`, { month: ml, unit, incoming: 0, outgoing: 0 })
+      }
+    }
+    for (const pur of purchasesList) {
+      const d = String(pur.received_date || '').slice(0, 10)
+      if (!d.startsWith(yearPrefix)) continue
+      const mIdx = Number(d.slice(5, 7)) - 1
+      const ml = monthLabels[mIdx]
+      if (!ml) continue
+      for (const it of pur.purchase_items ?? []) {
+        const unit = it.item_variants?.items?.unit || 'pcs'
+        const key = `${ml}|${unit}`
+        const cell = monthlyMap.get(key) ?? { month: ml, unit, incoming: 0, outgoing: 0 }
+        cell.incoming += Number(it.quantity || 0)
+        monthlyMap.set(key, cell)
+      }
+    }
+    for (const iss of issuancesList) {
+      const d = String(iss.issued_at || '').slice(0, 10)
+      if (!d.startsWith(yearPrefix)) continue
+      const mIdx = Number(d.slice(5, 7)) - 1
+      const ml = monthLabels[mIdx]
+      if (!ml) continue
+      for (const it of iss.issuance_items ?? []) {
+        const unit = it.item_variants?.items?.unit || 'pcs'
+        const key = `${ml}|${unit}`
+        const cell = monthlyMap.get(key) ?? { month: ml, unit, incoming: 0, outgoing: 0 }
+        cell.outgoing += Number(it.quantity || 0)
+        monthlyMap.set(key, cell)
+      }
+    }
+    const monthlyFlow = [...monthlyMap.values()]
 
     return {
       ...baseData,
       period,
-      periodFlow: periodFlow ?? [],
+      purchaseCount: incomingTxCount,
+      incomingTxCount,
+      outgoingTxCount,
+      periodFlow,
+      monthlyFlow,
       activeProcurements: procsRes.data ?? [],
       activeProcurementCount: (procsRes.data ?? []).length,
       pendingPaymentAmount,
@@ -180,13 +276,17 @@ export class SupabaseInventoryService implements InventoryService {
     for (const res of [departments, items, variants, employees, suppliers, funders]) {
       if (res.error) throw res.error
     }
+    const cleanedSuppliers = (suppliers.data ?? []).map((s: Record<string, unknown>) => ({
+      ...s,
+      code: s.vendor_type === 'online_shop' ? this.cleanMarketplaceCode(s.code) : s.code,
+    }))
     return {
       categories: [],
       departments: departments.data ?? [],
       items: items.data ?? [],
       variants: variants.data ?? [],
       employees: employees.data ?? [],
-      suppliers: suppliers.data ?? [],
+      suppliers: cleanedSuppliers,
       funders: funders.data ?? [],
       officers: officers.error ? [] : (officers.data ?? []),
     }
@@ -199,7 +299,16 @@ export class SupabaseInventoryService implements InventoryService {
   async deleteCategory(_id: string) {}
 
   async saveDepartment(id: string | null, input: DepartmentInput) {
-    const payload = { code: input.code, name: input.name, active: input.active }
+    let code = (input.code || '').trim()
+    if (!code) {
+      if (id) {
+        const { data: existing } = await this.db.from('departments').select('code').eq('id', id).maybeSingle()
+        code = existing?.code || this.makeAutoCode('DEPT', input.name)
+      } else {
+        code = this.makeAutoCode('DEPT', input.name)
+      }
+    }
+    const payload = { code, name: input.name, active: input.active }
     const query = id
       ? this.db.from('departments').update(payload).eq('id', id).select().single()
       : this.db.from('departments').insert(payload).select().single()
@@ -215,10 +324,31 @@ export class SupabaseInventoryService implements InventoryService {
   }
 
   async saveSupplier(id: string | null, input: SupplierInput) {
+    const vendorType = input.vendorType ?? 'supplier'
+    let code = (input.code || '').trim()
+    if (vendorType === 'online_shop') {
+      const baseMarketplace = this.cleanMarketplaceCode(code) || 'Marketplace'
+      const { data: conflict } = await this.db
+        .from('suppliers')
+        .select('id')
+        .eq('code', baseMarketplace)
+        .limit(5)
+      const hasOther = (conflict ?? []).some((r: { id: string }) => r.id !== id)
+      code = hasOther
+        ? `${baseMarketplace} · ${crypto.randomUUID().replace(/-/g, '').slice(0, 4).toLowerCase()}`
+        : baseMarketplace
+    } else if (!code) {
+      if (id) {
+        const { data: existing } = await this.db.from('suppliers').select('code').eq('id', id).maybeSingle()
+        code = existing?.code || this.makeAutoCode('SUP', input.name)
+      } else {
+        code = this.makeAutoCode('SUP', input.name)
+      }
+    }
     const payload = {
-      code: input.code,
+      code,
       name: input.name,
-      vendor_type: input.vendorType ?? 'supplier',
+      vendor_type: vendorType,
       contact_name: input.contactName ?? null,
       phone: input.phone ?? null,
       address: input.address ?? null,
@@ -229,7 +359,7 @@ export class SupabaseInventoryService implements InventoryService {
       : this.db.from('suppliers').insert(payload).select().single()
     const { data, error } = await query
     if (error) throw error
-    return data
+    return { ...data, code: vendorType === 'online_shop' ? this.cleanMarketplaceCode(data.code) : data.code }
   }
 
   async deleteSupplier(id: string) {
@@ -466,7 +596,7 @@ export class SupabaseInventoryService implements InventoryService {
     else if (status && status !== 'all') query = query.eq('status', status)
     if (paymentStatus && paymentStatus !== 'all') query = query.eq('payment_status', paymentStatus)
     if (search) {
-      query = query.or(`procurement_no.ilike.%${search}%,po_number.ilike.%${search}%,pr_number.ilike.%${search}%,supplier_name.ilike.%${search}%,reason.ilike.%${search}%`)
+      query = query.or(`procurement_no.ilike.%${search}%,po_number.ilike.%${search}%,pr_number.ilike.%${search}%,document_key.ilike.%${search}%,supplier_name.ilike.%${search}%,reason.ilike.%${search}%`)
     }
     const { data: procs, error } = await query.limit(100)
     if (error) throw error
@@ -486,7 +616,11 @@ export class SupabaseInventoryService implements InventoryService {
       byProc.set(item.procurement_id, arr)
     }
 
-    let result = procs.map((p: Record<string, unknown>) => ({ ...p, items: byProc.get(String(p.id)) ?? [] }))
+    let result = procs.map((p: Record<string, unknown>) => ({
+      ...p,
+      qcf_number: p.qcf_number ?? this.extractQcf(p.document_key),
+      items: byProc.get(String(p.id)) ?? [],
+    }))
     if (variantId) {
       result = result.filter((p: Record<string, unknown> & { items: Record<string, unknown>[] }) =>
         p.items.some((item: Record<string, unknown>) =>
@@ -507,6 +641,7 @@ export class SupabaseInventoryService implements InventoryService {
     if (procRes.error) throw procRes.error
     return {
       ...procRes.data,
+      qcf_number: (procRes.data as Record<string, unknown>).qcf_number ?? this.extractQcf((procRes.data as Record<string, unknown>).document_key),
       items: itemsRes.data ?? [],
       receipts: receiptsRes.data ?? [],
       payments: paymentsRes.data ?? [],
@@ -514,12 +649,17 @@ export class SupabaseInventoryService implements InventoryService {
   }
 
   async createProcurement(input: ProcurementInput, idempotencyKey: string): Promise<string> {
+    const encodedDocKey = input.qcfNumber !== undefined ? this.encodeQcf(input.qcfNumber) : (input.documentKey ?? null)
     const { data, error } = await this.db.rpc('create_procurement', {
-      p_payload: { ...input, idempotencyKey },
+      p_payload: { ...input, documentKey: encodedDocKey, idempotencyKey },
       p_actor: await this.resolveActorId(),
     })
     if (error) throw error
-    return data as string
+    const procId = data as string
+    if (encodedDocKey) {
+      await this.db.from('procurements').update({ document_key: encodedDocKey }).eq('id', procId)
+    }
+    return procId
   }
 
   async updateProcurement(id: string, input: ProcurementInput): Promise<string> {
@@ -602,6 +742,7 @@ export class SupabaseInventoryService implements InventoryService {
         expected_date: input.expectedDate ? new Date(input.expectedDate).toISOString().slice(0, 10) : null,
         pr_number: input.prNumber || null,
         po_number: input.poNumber || null,
+        document_key: input.qcfNumber !== undefined ? this.encodeQcf(input.qcfNumber) : undefined,
         department_id: input.departmentId || null,
         supplier_id: input.supplierId,
         reason: input.reason,
@@ -762,7 +903,17 @@ export class SupabaseInventoryService implements InventoryService {
       p_actor: await this.resolveActorId(),
     })
     if (error) throw error
-    return data as string
+    const purchaseId = data as string
+    await this.db
+      .from('purchases')
+      .update({
+        total_paid: Number(input.totalPaid || 0),
+        funding_source: input.fundingSource ?? 'company',
+        payment_method: input.paymentMethod ?? 'transfer',
+        funder_id: input.fundingSource === 'advanced' ? (input.funderId || null) : null,
+      })
+      .eq('id', purchaseId)
+    return purchaseId
   }
 
   async updatePurchaseReceipt(id: string, input: PurchaseInput): Promise<string> {
@@ -772,6 +923,15 @@ export class SupabaseInventoryService implements InventoryService {
       p_actor: await this.resolveActorId(),
     })
     if (error) throw error
+    await this.db
+      .from('purchases')
+      .update({
+        total_paid: Number(input.totalPaid || 0),
+        funding_source: input.fundingSource ?? 'company',
+        payment_method: input.paymentMethod ?? 'transfer',
+        funder_id: input.fundingSource === 'advanced' ? (input.funderId || null) : null,
+      })
+      .eq('id', id)
     return data as string
   }
 
