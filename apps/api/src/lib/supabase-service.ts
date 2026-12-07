@@ -656,8 +656,11 @@ export class SupabaseInventoryService implements InventoryService {
     })
     if (error) throw error
     const procId = data as string
-    if (encodedDocKey) {
-      await this.db.from('procurements').update({ document_key: encodedDocKey }).eq('id', procId)
+    const patch: Record<string, unknown> = {}
+    if (encodedDocKey) patch.document_key = encodedDocKey
+    if (input.totalAmount !== undefined) patch.total_amount = Number(input.totalAmount)
+    if (Object.keys(patch).length) {
+      await this.db.from('procurements').update(patch).eq('id', procId)
     }
     return procId
   }
@@ -672,7 +675,7 @@ export class SupabaseInventoryService implements InventoryService {
     if (!proc) throw new Error('Pengadaan tidak ditemukan')
 
     const calcTotal = input.items.reduce((s, item) => s + Number(item.orderedQuantity) * Number(item.unitPrice || 0), 0)
-    const payloadTotal = input.totalAmount !== undefined && Number(input.totalAmount) > 0 ? Number(input.totalAmount) : calcTotal
+    const payloadTotal = input.totalAmount !== undefined ? Number(input.totalAmount) : calcTotal
 
     const existingItems = (proc.procurement_items ?? []) as Array<{
       id: string; variant_id: string; ordered_quantity: number; received_quantity: number

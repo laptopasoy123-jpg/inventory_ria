@@ -91,6 +91,7 @@ interface ReceiptLine {
   alreadyReceived?: number
   remainingQty?: number
   quantity: number
+  unitPrice?: number
   condition: 'new' | 'used_good' | 'quarantine' | 'damaged'
   receiverName: string
   notes: string
@@ -103,11 +104,26 @@ const form = reactive({
   fundingSource: 'company' as 'company' | 'advanced',
   paymentMethod: 'transfer' as 'cash' | 'transfer',
   funderId: '',
+  useManualTotal: false,
   totalPaid: 0,
   billingProofKey: '',
   receiverNameDefault: '',
   lines: [] as ReceiptLine[],
 })
+
+const calcDirectTotal = computed(() =>
+  form.lines.reduce((s, l) => s + Number(l.quantity || 0) * Number(l.unitPrice || 0), 0),
+)
+
+const effectiveDirectTotal = computed(() =>
+  form.useManualTotal ? Number(form.totalPaid || 0) : calcDirectTotal.value,
+)
+
+function onToggleDirectManualTotal() {
+  if (form.useManualTotal && Number(form.totalPaid || 0) === 0 && calcDirectTotal.value > 0) {
+    form.totalPaid = calcDirectTotal.value
+  }
+}
 
 const activeOfficers = computed(() => master.officers.filter((o) => o.active))
 const filteredDirectVendors = computed(() => {
@@ -283,6 +299,7 @@ function addDirectLine() {
     variantId: first?.variant_id || '',
     label: '',
     quantity: 1,
+    unitPrice: 0,
     condition: 'new',
     receiverName: form.receiverNameDefault,
     notes: '',
@@ -339,6 +356,7 @@ watch(() => props.open, async (val) => {
     form.paymentMethod = ep.payment_method || 'transfer'
     form.funderId = ep.funder_id || ''
     form.totalPaid = Number(ep.total_paid || 0)
+    form.useManualTotal = !ep.procurement_id && Number(ep.total_paid || 0) > 0
     form.billingProofKey = ep.billing_proof_key || ''
     form.receiverNameDefault = ep.purchase_items[0]?.receiver_name || form.receiverNameDefault
     form.lines = ep.purchase_items.map((it) => ({
@@ -371,6 +389,7 @@ watch(() => props.open, async (val) => {
   form.fundingSource = 'company'
   form.paymentMethod = 'transfer'
   form.funderId = master.funders[0]?.id || ''
+  form.useManualTotal = false
   form.totalPaid = 0
   if (mode.value === 'direct') addDirectLine()
 })
@@ -419,7 +438,7 @@ async function submit() {
         fundingSource: form.fundingSource,
         paymentMethod: form.paymentMethod,
         funderId: form.fundingSource === 'advanced' ? form.funderId : null,
-        totalPaid: mode.value === 'direct' ? Number(form.totalPaid || 0) : 0,
+        totalPaid: mode.value === 'direct' ? effectiveDirectTotal.value : 0,
         billingProofKey: form.billingProofKey || null,
         items: activeLines.map((l) => ({
           procurementItemId: l.procurementItemId || null,
@@ -573,12 +592,8 @@ async function submit() {
             <ModernSelect v-model="form.supplierId" :options="directVendorOptions" required />
           </label>
           <label class="field">
-            <span>Nominal Pembelian (Rp)</span>
-            <div class="price-input-wrap">
-              <span class="price-prefix">Rp</span>
-              <input v-model.number="form.totalPaid" type="number" min="0" step="1" placeholder="0" />
-            </div>
-            <small class="price-formatted-hint">{{ formatCurrency(form.totalPaid || 0) }} · otomatis tercatat di History Pembayaran</small>
+            <span>Keperluan / Keterangan *</span>
+            <input v-model="form.reason" required placeholder="Contoh: Beli sarung tangan di Shopee / supplier luar pengadaan" />
           </label>
         </div>
         <div :class="form.fundingSource === 'advanced' ? 'form-grid-3' : 'form-grid-2'">
@@ -595,10 +610,6 @@ async function submit() {
             <ModernSelect v-model="form.funderId" :options="funderOptions" required />
           </label>
         </div>
-        <label class="field">
-          <span>Keperluan / Keterangan *</span>
-          <input v-model="form.reason" required placeholder="Contoh: Beli sarung tangan di Shopee / supplier luar pengadaan" />
-        </label>
       </div>
 
       <!-- Items table inside modal -->
@@ -650,12 +661,56 @@ async function submit() {
                 <span>Kondisi Barang *</span>
                 <ModernSelect v-model="line.condition" :options="receiptConditionOptions" :searchable="false" />
               </label>
-              <label class="field">
+              <label v-if="mode === 'direct'" class="field">
+                <span>Harga Satuan (Rp)</span>
+                <div class="price-input-wrap">
+                  <span class="price-prefix">Rp</span>
+                  <input v-model.number="line.unitPrice" type="number" min="0" step="1" placeholder="0" />
+                </div>
+                <small class="price-formatted-hint">Subtotal: {{ formatCurrency((line.quantity || 0) * (line.unitPrice || 0)) }}</small>
+              </label>
+              <label v-else class="field">
                 <span>Catatan Barang</span>
                 <input v-model="line.notes" placeholder="Opsional (mis. 1 dus penyok)" />
               </label>
             </div>
+            <label v-if="mode === 'direct'" class="field" style="margin-top:8px;">
+              <span>Catatan Barang</span>
+              <input v-model="line.notes" placeholder="Opsional (mis. 1 dus penyok)" />
+            </label>
           </div>
+        </div>
+        <div v-if="mode === 'direct' && form.lines.length" class="manual-total-box">
+          <label class="manual-total-check">
+            <input v-model="form.useManualTotal" type="checkbox" @change="onToggleDirectManualTotal" />
+            <span>
+              <strong>Aktifkan Isi Harga Total Manual</strong>
+              <small>Jika tidak diceklis, harga total otomatis terhitung dari qty × harga satuan.</small>
+            </span>
+          </label>
+          <label class="field" style="margin:0;">
+            <span>Harga Total Pembelian (Terbayar)</span>
+            <div class="price-input-wrap" :class="{ disabled: !form.useManualTotal }">
+              <span class="price-prefix">Rp</span>
+              <input
+                v-if="form.useManualTotal"
+                v-model.number="form.totalPaid"
+                type="number"
+                min="0"
+                step="1"
+                placeholder="0"
+              />
+              <input
+                v-else
+                :value="calcDirectTotal"
+                type="number"
+                disabled
+              />
+            </div>
+            <small class="price-formatted-hint">
+              {{ form.useManualTotal ? `Manual aktif: ${formatCurrency(form.totalPaid || 0)}` : `Otomatis dari harga satuan: ${formatCurrency(calcDirectTotal)}` }} · masuk History Pembayaran &amp; Dashboard
+            </small>
+          </label>
         </div>
         <div v-if="accumulatedSummary.length" class="variant-stock-chip">
           <strong>Akumulasi Masuk:</strong>

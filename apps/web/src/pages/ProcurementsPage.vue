@@ -87,6 +87,8 @@ const form = reactive({
   paymentMethod: 'transfer' as 'cash' | 'transfer',
   funderId: '',
   notes: '',
+  useManualTotal: false,
+  manualTotal: 0,
   items: [] as Array<{ id?: string; variantId: string; orderedQuantity: number; unitPrice: number; notes: string }>,
 })
 
@@ -280,6 +282,16 @@ const calcGrandTotal = computed(() =>
   form.items.reduce((sum, item) => sum + Number(item.orderedQuantity || 0) * Number(item.unitPrice || 0), 0),
 )
 
+const effectiveGrandTotal = computed(() =>
+  form.useManualTotal ? Number(form.manualTotal || 0) : calcGrandTotal.value,
+)
+
+function onToggleManualTotal() {
+  if (form.useManualTotal && Number(form.manualTotal || 0) === 0 && calcGrandTotal.value > 0) {
+    form.manualTotal = calcGrandTotal.value
+  }
+}
+
 async function load() {
   loading.value = true
   try {
@@ -301,6 +313,8 @@ async function openCreateModal() {
   form.fundingSource = 'company'
   form.paymentMethod = 'transfer'
   form.notes = ''
+  form.useManualTotal = false
+  form.manualTotal = 0
   showCreateModal.value = true
 
   try {
@@ -340,6 +354,10 @@ async function openEditModal(row: ProcurementRow) {
     unitPrice: Number(it.unit_price),
     notes: it.notes || '',
   }))
+  const itemsSum = form.items.reduce((s, it) => s + Number(it.orderedQuantity || 0) * Number(it.unitPrice || 0), 0)
+  const storedTotal = Number(row.total_amount || 0)
+  form.useManualTotal = Math.abs(storedTotal - itemsSum) > 0.01
+  form.manualTotal = storedTotal
   showCreateModal.value = true
   master.refresh().catch(() => {})
 }
@@ -373,7 +391,7 @@ async function submitProcurement() {
         fundingSource: form.fundingSource,
         paymentMethod: form.paymentMethod,
         funderId: form.fundingSource === 'advanced' ? form.funderId : null,
-        totalAmount: calcGrandTotal.value,
+        totalAmount: effectiveGrandTotal.value,
         notes: form.notes || null,
         items: validItems.map((i) => ({
           id: i.id,
@@ -832,7 +850,7 @@ onActivated(() => {
 
         <div class="lines-section">
           <div class="lines-header">
-            <div><strong>Daftar Barang yang Dipesan</strong><small>Total estimasi: {{ formatCurrency(calcGrandTotal) }}</small></div>
+            <div><strong>Daftar Barang yang Dipesan</strong><small>Total dari harga satuan: {{ formatCurrency(calcGrandTotal) }}</small></div>
             <button type="button" class="secondary-button sm" @click="addItemLine"><Plus :size="14" /> Tambah Item</button>
           </div>
           <div class="modal-lines-list">
@@ -879,6 +897,44 @@ onActivated(() => {
                 </label>
               </div>
             </div>
+          </div>
+
+          <div class="manual-total-box">
+            <label class="manual-total-check">
+              <input v-model="form.useManualTotal" type="checkbox" @change="onToggleManualTotal" />
+              <span>
+                <strong>Aktifkan Isi Harga Total Manual</strong>
+                <small>Jika tidak diceklis, harga total otomatis terhitung dari jumlah × harga satuan.</small>
+              </span>
+            </label>
+            <label class="field" style="margin:0;">
+              <span>Harga Total Keseluruhan (Terbayar)</span>
+              <div class="price-input-wrap" :class="{ disabled: !form.useManualTotal }">
+                <span class="price-prefix">Rp</span>
+                <input
+                  v-if="form.useManualTotal"
+                  v-model.number="form.manualTotal"
+                  type="number"
+                  min="0"
+                  step="1"
+                  placeholder="0"
+                />
+                <input
+                  v-else
+                  :value="calcGrandTotal"
+                  type="number"
+                  disabled
+                />
+              </div>
+              <small class="price-formatted-hint">
+                <template v-if="form.useManualTotal">
+                  Manual aktif: {{ formatCurrency(form.manualTotal || 0) }} (Total dari harga satuan: {{ formatCurrency(calcGrandTotal) }})
+                </template>
+                <template v-else>
+                  Otomatis dari harga satuan: {{ formatCurrency(calcGrandTotal) }}
+                </template>
+              </small>
+            </label>
           </div>
         </div>
       </form>

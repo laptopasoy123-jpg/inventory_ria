@@ -851,7 +851,7 @@ export class LocalInventoryService implements InventoryService {
     }
     const consolidatedItems = [...mergedLines.values()]
     const calcTotal = consolidatedItems.reduce((s, item) => s + item.orderedQuantity * item.unitPrice, 0)
-    const totalAmount = input.totalAmount && input.totalAmount > 0 ? input.totalAmount : calcTotal
+    const totalAmount = input.totalAmount !== undefined ? Number(input.totalAmount) : calcTotal
     const autoPo = input.poNumber?.trim() || this.nextDocNo('PO', state.seq.po)
 
     state.procurements.push({
@@ -897,7 +897,7 @@ export class LocalInventoryService implements InventoryService {
     if (!proc) throw new Error('Pengadaan tidak ditemukan')
 
     const calcTotal = input.items.reduce((s, item) => s + item.orderedQuantity * (item.unitPrice || 0), 0)
-    const totalAmount = input.totalAmount && input.totalAmount > 0 ? input.totalAmount : calcTotal
+    const totalAmount = input.totalAmount !== undefined ? Number(input.totalAmount) : calcTotal
     if (totalAmount < proc.paid_amount) {
       throw new Error(`Total pengadaan tidak boleh lebih kecil dari jumlah yang sudah dibayar (${proc.paid_amount})`)
     }

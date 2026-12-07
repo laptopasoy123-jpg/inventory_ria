@@ -316,34 +316,56 @@ async function openDashboardHistory(
       ]
       historyRows.value = rows
     } else if (kind === 'payments') {
-      const res = await api<{
-        data: Array<{
-          procurement_no: string; po_number: string | null; procurement_date: string; status: string;
-          funding_source?: string; payment_method?: string; total_amount: number; supplier_name?: string; reason?: string;
-          suppliers?: { name: string } | null
-        }>
-      }>('/api/procurements')
-      const recorded = res.data.filter((p) => p.status !== 'cancelled' && Number(p.total_amount || 0) > 0)
+      const [procRes, purRes] = await Promise.all([
+        api<{
+          data: Array<{
+            procurement_no: string; po_number: string | null; procurement_date: string; status: string;
+            funding_source?: string; payment_method?: string; total_amount: number; supplier_name?: string; reason?: string;
+            suppliers?: { name: string } | null
+          }>
+        }>('/api/procurements'),
+        api<{
+          data: Array<{
+            transaction_no: string; procurement_id?: string | null; received_date: string; total_paid?: number;
+            funding_source?: string; payment_method?: string; reason?: string;
+            suppliers?: { name: string } | null
+          }>
+        }>('/api/transactions/purchases'),
+      ])
+      const poList = procRes.data.filter((p) => p.status !== 'cancelled' && Number(p.total_amount || 0) > 0 && matchesActivePeriod(p.procurement_date))
+      const directList = purRes.data.filter((d) => !d.procurement_id && Number(d.total_paid || 0) > 0 && matchesActivePeriod(d.received_date))
+      const grandTotal =
+        poList.reduce((s, p) => s + Number(p.total_amount || 0), 0) +
+        directList.reduce((s, d) => s + Number(d.total_paid || 0), 0)
 
-      historyTitle.value = 'History Pembayaran (Total Belanja Tercatat)'
-      historySubtitle.value = `${recorded.length} pengadaan bernominal · Total ${formatCurrency(recorded.reduce((s, p) => s + Number(p.total_amount || 0), 0))}`
-      historyEmpty.value = 'Belum ada nominal pengadaan yang tercatat.'
+      historyTitle.value = 'Total Biaya Keseluruhan APD (Harga Total Terbayar)'
+      historySubtitle.value = `${poList.length + directList.length} transaksi bernominal (${poList.length} PO, ${directList.length} Non-PO) · Total ${formatCurrency(grandTotal)}`
+      historyEmpty.value = 'Belum ada nominal pembelian APD yang tercatat pada periode ini.'
       historyActionLabel.value = 'Buka History Pembayaran'
       historyActionTarget.value = { name: 'payments' }
       historyColumns.value = [
-        { key: 'doc', label: 'Kode Pengadaan / PO' },
+        { key: 'doc', label: 'Sumber & Dokumen' },
         { key: 'supplier', label: 'Supplier / Toko' },
         { key: 'method', label: 'Sumber & Metode' },
-        { key: 'total', label: 'Nominal' },
+        { key: 'total', label: 'Harga Total Terbayar' },
         { key: 'note', label: 'Keterangan' },
       ]
-      historyRows.value = recorded.map((p) => ({
-        doc: { text: p.procurement_no, sub: `${formatDate(p.procurement_date)}${p.po_number ? ` · PO: ${p.po_number}` : ''}`, strong: true },
-        supplier: p.suppliers?.name || p.supplier_name || '-',
-        method: { text: p.funding_source === 'advanced' ? 'Talangan' : 'Kas Perusahaan', sub: p.payment_method === 'cash' ? 'Tunai / Kas' : 'Transfer Bank' },
-        total: { text: formatCurrency(p.total_amount), strong: true },
-        note: p.reason || '-',
-      }))
+      historyRows.value = [
+        ...poList.map((p) => ({
+          doc: { text: p.procurement_no, sub: `${formatDate(p.procurement_date)}${p.po_number ? ` · PO: ${p.po_number}` : ' · PO'}`, strong: true },
+          supplier: p.suppliers?.name || p.supplier_name || '-',
+          method: { text: p.funding_source === 'advanced' ? 'Talangan' : 'Kas Perusahaan', sub: p.payment_method === 'cash' ? 'Tunai / Kas' : 'Transfer Bank' },
+          total: { text: formatCurrency(p.total_amount), strong: true },
+          note: p.reason || '-',
+        })),
+        ...directList.map((d) => ({
+          doc: { text: d.transaction_no, sub: `${formatDate(d.received_date)} · Non-PO`, strong: true },
+          supplier: d.suppliers?.name || '-',
+          method: { text: d.funding_source === 'advanced' ? 'Talangan' : 'Pembelian Langsung', sub: d.payment_method === 'cash' ? 'Tunai / Kas' : 'Transfer Bank' },
+          total: { text: formatCurrency(d.total_paid || 0), strong: true },
+          note: d.reason || '-',
+        })),
+      ]
     } else if (kind === 'proc_detail' && payload && 'procurement_no' in payload) {
       const res = await api<{
         data: {
@@ -634,7 +656,7 @@ watch(selectedYear, (val) => {
         <button type="button" class="purchase-strip clickable-strip" @click="openDashboardHistory('payments')">
           <span><Wallet :size="18" /></span>
           <div>
-            <small>Total Belanja Tercatat (History Pembayaran)</small>
+            <small>Total Biaya Keseluruhan APD (Harga Total Terbayar)</small>
             <strong>{{ formatCurrency(totalRecordedNominal) }}</strong>
           </div>
         </button>
