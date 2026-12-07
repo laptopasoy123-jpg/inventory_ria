@@ -657,7 +657,7 @@ onActivated(() => {
 
       <div v-if="loading" class="loading-row">Memuat data laporan...</div>
 
-      <div v-else-if="activeTab === 'all'" style="display:grid;gap:22px;padding:16px;">
+      <div v-else-if="activeTab === 'all'" class="report-all-scroll" style="display:grid;gap:22px;padding:16px;">
         <div v-if="!checkedSections.length" class="empty-state compact">
           <strong>Belum ada sesi yang diceklis.</strong>
           <span>Klik "Pilih Semua" atau ceklis minimal satu sesi di atas.</span>

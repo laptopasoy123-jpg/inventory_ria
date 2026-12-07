@@ -246,16 +246,6 @@ onMounted(() => {
       </nav>
 
       <div class="sidebar-foot">
-        <a href="https://daysheet.id" target="_blank" rel="noopener noreferrer" class="daysheet-card" title="Kunjungi situs resmi DaySheet.id">
-          <span class="daysheet-brand-pill">
-            <img src="/daysheet-logo.png" alt="DaySheet.id" class="daysheet-logo-wordmark" />
-          </span>
-          <span class="daysheet-sub">
-            <small>Powered by</small>
-            <span>DaySheet.id</span>
-          </span>
-          <ArrowUpRight :size="15" class="daysheet-arrow" />
-        </a>
         <div class="user-card">
           <span class="avatar">IN</span>
           <span><strong>Inventaris APD</strong><small>Operasional Gudang</small></span>
@@ -302,12 +292,10 @@ onMounted(() => {
         </RouterView>
       </div>
       <footer class="app-footer">
-        <div class="footer-left">
-          <span>INVENTRA · <strong>{{ master.company.name }}</strong> — Sistem Kontrol Inventaris APD</span>
-        </div>
-        <a href="https://daysheet.id" target="_blank" rel="noopener noreferrer" class="footer-copyright" title="Kunjungi situs resmi DaySheet.id">
-          <span class="footer-logo-chip"><img src="/daysheet-logo.png" alt="DaySheet.id" /></span>
-          <span>© {{ currentYear }} <strong>DaySheet.id</strong> · All rights reserved</span>
+        <a href="https://daysheet.id" target="_blank" rel="noopener noreferrer" class="footer-brand-bar" title="Kunjungi situs resmi DaySheet.id">
+          <img src="/daysheet-logo.png" alt="DaySheet.id" class="footer-brand-logo" />
+          <span class="footer-brand-sep" />
+          <span class="footer-brand-copy">© {{ currentYear }} <strong>daysheet.id</strong> · All rights reserved</span>
         </a>
       </footer>
     </main>
