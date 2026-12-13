@@ -9,6 +9,8 @@ import { inventoryRoutes } from './routes/inventory'
 import { procurementRoutes } from './routes/procurements'
 import { transactionRoutes } from './routes/transactions'
 import { uploadRoutes } from './routes/uploads'
+import { assetRoutes } from './routes/assets'
+import { authRoutes } from './routes/auth'
 import type { AppEnv } from './types'
 
 const app = new Hono<AppEnv>()
@@ -48,6 +50,8 @@ app.route('/api/inventory', inventoryRoutes)
 app.route('/api/procurements', procurementRoutes)
 app.route('/api/transactions', transactionRoutes)
 app.route('/api/uploads', uploadRoutes)
+app.route('/api/assets', assetRoutes)
+app.route('/api/auth', authRoutes)
 
 app.notFound((c) => c.json({ message: 'Endpoint tidak ditemukan' }, 404))
 app.onError((error, c) => {

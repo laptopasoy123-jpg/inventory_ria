@@ -477,11 +477,11 @@ onMounted(() => {
       <form class="company-brand-form" @submit.prevent="saveCompanySettings">
         <label class="field">
           <span>Nama Perusahaan / PT *</span>
-          <input v-model="companyForm.name" required minlength="2" placeholder="Contoh: PT Ria Industri" />
+          <input v-model="companyForm.name" required minlength="2" placeholder="Nama Perusahaan Anda" />
         </label>
         <label class="field">
           <span>Subjudul / Divisi</span>
-          <input v-model="companyForm.tagline" placeholder="Contoh: Divisi K3 & Gudang APD" />
+          <input v-model="companyForm.tagline" placeholder="Divisi Operasional & Aset" />
         </label>
         <button type="submit" class="primary-button" :disabled="savingCompany || uploadingLogo">
           <Save :size="15" /> {{ savingCompany ? 'Menyimpan...' : 'Simpan Nama & Logo' }}

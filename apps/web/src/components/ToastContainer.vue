@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AlertCircle, ArrowUpRight, CheckCircle2, Info, Sparkles, X } from '@lucide/vue'
+import { AlertCircle, ArrowUpRight, CheckCircle2, Info, X } from '@lucide/vue'
 import { useToast } from '@/composables/useToast'
 
 const { toasts, dismiss } = useToast()
@@ -20,7 +20,6 @@ const currentYear = new Date().getFullYear()
             <div class="toast-body">
               <div class="toast-head-row">
                 <strong>{{ t.title }}</strong>
-                <Sparkles v-if="t.type === 'success'" :size="13" class="toast-spark" />
               </div>
               <p>{{ t.message }}</p>
             </div>
@@ -37,7 +36,7 @@ const currentYear = new Date().getFullYear()
               class="toast-daysheet-link"
               title="Kunjungi situs resmi DaySheet.id"
             >
-              <span class="toast-logo-chip"><img src="/daysheet-logo.png" alt="DaySheet.id" /></span>
+              <span class="toast-logo-chip"><img src="/daysheet-logo.png" alt="DaySheet.id" width="16" height="16" /></span>
               <span>&copy; {{ currentYear }}</span>
               <ArrowUpRight :size="12" />
             </a>

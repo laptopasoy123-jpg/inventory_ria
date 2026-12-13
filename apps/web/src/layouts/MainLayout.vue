@@ -1,18 +1,23 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   AlertTriangle, ArrowRightLeft, ArrowUpRight, Bell, Boxes, ClipboardCheck,
-  FileBarChart, LayoutDashboard, Menu, PackageCheck, PackageMinus, PackagePlus, ReceiptText,
-  RefreshCw, Search, Settings2, ShieldCheck, ShoppingBag, UsersRound, X,
+  FileBarChart, FolderKanban, Landmark, LayoutDashboard, LogOut, Menu, PackageCheck,
+  PackageMinus, PackagePlus, ReceiptText, RefreshCw, Search, Settings2, ShieldCheck,
+  ShoppingBag, UserCheck, UsersRound, X,
 } from '@lucide/vue'
 import BaseModal from '@/components/BaseModal.vue'
 import LiveClock from '@/components/LiveClock.vue'
 import { api, attachmentUrl, conditionLabel, formatDate, formatNumber, invalidateApiCache, prefetchApi, variantLabel } from '@/lib/api'
+import { useToast } from '@/composables/useToast'
+import { useAuthStore } from '@/stores/auth'
 import { useMasterStore } from '@/stores/master'
 
 const route = useRoute()
 const router = useRouter()
+const toast = useToast()
+const auth = useAuthStore()
 const master = useMasterStore()
 const sidebarOpen = ref(false)
 const quickQuery = ref('')
@@ -31,7 +36,7 @@ const recentMovements = ref<Array<{
   item_variants?: { size: string; items?: { code?: string; name: string; unit: string } | null } | null
 }>>([])
 
-const navGroups = [
+const inventoryNavGroups = [
   {
     section: 'Ringkasan',
     items: [
@@ -66,9 +71,53 @@ const navGroups = [
     section: 'Konfigurasi',
     items: [
       { name: 'master', label: 'Master & Pengaturan', icon: Settings2 },
+      { name: 'users-approval', label: 'Persetujuan User', icon: UserCheck },
     ],
   },
 ]
+
+const assetNavGroups = [
+  {
+    section: 'Ringkasan',
+    items: [
+      { name: 'assets-dashboard', label: 'Dashboard Aset', icon: LayoutDashboard },
+    ],
+  },
+  {
+    section: 'Operasional Aset',
+    items: [
+      { name: 'assets', label: 'Daftar & Input Aset', icon: FolderKanban },
+      { name: 'assets-out', label: 'Rekap Aset Keluar', icon: LogOut },
+    ],
+  },
+  {
+    section: 'Konfigurasi',
+    items: [
+      { name: 'assets-settings', label: 'Pengaturan Aset', icon: Settings2 },
+      { name: 'users-approval', label: 'Persetujuan User', icon: UserCheck },
+    ],
+  },
+]
+
+const activeModule = computed<'inventory' | 'asset'>(() =>
+  route.meta.module === 'asset' || String(route.name || '').startsWith('assets') ? 'asset' : 'inventory',
+)
+
+const navGroups = computed(() => (activeModule.value === 'asset' ? assetNavGroups : inventoryNavGroups))
+
+function switchModule(mod: 'inventory' | 'asset') {
+  sidebarOpen.value = false
+  if (mod === 'asset') {
+    prefetchNav('assets-dashboard')
+    if (activeModule.value !== 'asset') {
+      void router.push({ name: 'assets-dashboard' })
+    }
+  } else {
+    if (activeModule.value !== 'inventory') {
+      void router.push({ name: 'dashboard' })
+    }
+  }
+}
 
 const prefetched = new Set<string>()
 function prefetchNav(name: string) {
@@ -105,10 +154,17 @@ function prefetchNav(name: string) {
     prefetchApi('/api/inventory/movements?limit=300')
   } else if (name === 'master') {
     void import('@/pages/MasterDataPage.vue')
+  } else if (name === 'users-approval') {
+    void import('@/pages/UserApprovalsPage.vue')
+  } else if (name === 'assets-dashboard' || name === 'assets' || name === 'assets-out' || name === 'assets-settings') {
+    void import('@/pages/AssetDashboardPage.vue')
+    void import('@/pages/AssetsPage.vue')
+    void import('@/pages/AssetSettingsPage.vue')
+    prefetchApi('/api/assets/summary')
   }
 }
 
-const allNav = navGroups.flatMap((g) => g.items.map((item) => ({ ...item, section: g.section })))
+const allNav = [...inventoryNavGroups, ...assetNavGroups].flatMap((g) => g.items.map((item) => ({ ...item, section: g.section })))
 const activeNav = computed(() => allNav.find((item) => item.name === route.name))
 const pageTitle = computed(() => activeNav.value?.label || 'Inventaris APD')
 const pageSection = computed(() => activeNav.value?.section || 'Operasional')
@@ -192,21 +248,48 @@ function goToReports() {
   void router.push({ name: 'reports' })
 }
 
+async function handleSignOut() {
+  sidebarOpen.value = false
+  await auth.signOut()
+  toast.info('Anda telah keluar dari sistem.', 'Sesi Berakhir')
+  await router.replace({ name: 'login' })
+}
+
 function onQuickSearch() {
   const q = quickQuery.value.trim()
   if (!q) return
-  void router.push({ name: 'inventory', query: { search: q } })
+  if (activeModule.value === 'asset') {
+    void router.push({ name: 'assets', query: { search: q } })
+  } else {
+    void router.push({ name: 'inventory', query: { search: q } })
+  }
   quickQuery.value = ''
 }
 
+function onGlobalKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && sidebarOpen.value) {
+    sidebarOpen.value = false
+  }
+}
+
 onMounted(() => {
+  window.addEventListener('keydown', onGlobalKeydown)
   master.refresh().catch(() => {})
+  if (auth.isMaster) {
+    void auth.refreshPendingCount()
+  }
   // Gently preload primary page chunks during browser idle time for instant tab switching
   const warmChunks = () => {
-    void import('@/pages/InventoryPage.vue')
-    void import('@/pages/ProcurementsPage.vue')
-    void import('@/pages/ReceiptsPage.vue')
-    void import('@/pages/IssuancesPage.vue')
+    if (activeModule.value === 'asset') {
+      void import('@/pages/AssetDashboardPage.vue')
+      void import('@/pages/AssetsPage.vue')
+      void import('@/pages/AssetSettingsPage.vue')
+    } else {
+      void import('@/pages/InventoryPage.vue')
+      void import('@/pages/ProcurementsPage.vue')
+      void import('@/pages/ReceiptsPage.vue')
+      void import('@/pages/IssuancesPage.vue')
+    }
   }
   if (typeof window !== 'undefined') {
     const win = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }
@@ -217,6 +300,10 @@ onMounted(() => {
     }
   }
 })
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onGlobalKeydown)
+})
 </script>
 
 <template>
@@ -225,8 +312,14 @@ onMounted(() => {
     <aside class="sidebar" :class="{ open: sidebarOpen }">
       <div class="brand-panel">
         <div class="brand-top">
-          <div class="brand-mark"><ShieldCheck :size="20" /></div>
-          <div class="brand-titles"><strong>INVENTRA</strong><span>APD Asset Control</span></div>
+          <div class="brand-mark" :class="{ 'asset-mode': activeModule === 'asset' }">
+            <Landmark v-if="activeModule === 'asset'" :size="20" />
+            <ShieldCheck v-else :size="20" />
+          </div>
+          <div class="brand-titles">
+            <strong>INVENTRA</strong>
+            <span>{{ activeModule === 'asset' ? 'Asset Management' : 'APD Inventory Control' }}</span>
+          </div>
           <button class="icon-button sidebar-close" aria-label="Tutup menu" @click="sidebarOpen = false"><X :size="18" /></button>
         </div>
 
@@ -257,6 +350,12 @@ onMounted(() => {
             >
               <component :is="item.icon" :size="17" />
               <span>{{ item.label }}</span>
+              <span
+                v-if="item.name === 'users-approval' && auth.pendingUsersCount > 0"
+                class="nav-pending-badge"
+              >
+                {{ auth.pendingUsersCount }}
+              </span>
             </RouterLink>
           </div>
         </div>
@@ -264,8 +363,23 @@ onMounted(() => {
 
       <div class="sidebar-foot">
         <div class="user-card">
-          <span class="avatar">IN</span>
-          <span><strong>Inventaris APD</strong><small>Operasional Gudang</small></span>
+          <span class="avatar" :class="{ 'has-photo': Boolean(auth.user?.avatarUrl) }">
+            <img v-if="auth.user?.avatarUrl" :src="auth.user.avatarUrl" :alt="auth.user.fullName" width="34" height="34" referrerpolicy="no-referrer" />
+            <template v-else>{{ auth.userInitials }}</template>
+          </span>
+          <span class="user-card-meta">
+            <strong>{{ auth.user?.fullName || 'Pengguna' }}</strong>
+            <small>{{ auth.roleLabel }} · {{ auth.user?.email || 'Aktif' }}</small>
+          </span>
+          <button
+            type="button"
+            class="sidebar-logout-btn"
+            title="Keluar dari akun"
+            aria-label="Keluar dari akun"
+            @click="handleSignOut"
+          >
+            <LogOut :size="15" />
+          </button>
         </div>
       </div>
     </aside>
@@ -273,7 +387,42 @@ onMounted(() => {
     <main class="main-area">
       <header class="topbar">
         <div class="topbar-left">
-          <button class="icon-button menu-button" aria-label="Buka menu" @click="sidebarOpen = true"><Menu :size="20" /></button>
+          <button
+            type="button"
+            class="icon-button menu-button"
+            aria-label="Buka menu navigasi"
+            :aria-expanded="sidebarOpen"
+            @click="sidebarOpen = true"
+          >
+            <Menu :size="20" />
+          </button>
+
+          <div class="module-switcher" role="tablist" aria-label="Pilih Modul Utama">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="activeModule === 'inventory'"
+              class="module-switch-btn"
+              :class="{ active: activeModule === 'inventory', 'is-inventory': true }"
+              @click="switchModule('inventory')"
+            >
+              <span class="module-switch-icon"><Boxes :size="15" /></span>
+              <span class="module-switch-label">Inventory</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="activeModule === 'asset'"
+              class="module-switch-btn"
+              :class="{ active: activeModule === 'asset', 'is-asset': true }"
+              @mouseenter="prefetchNav('assets')"
+              @click="switchModule('asset')"
+            >
+              <span class="module-switch-icon"><Landmark :size="15" /></span>
+              <span class="module-switch-label">Asset</span>
+            </button>
+          </div>
+
           <div class="topbar-breadcrumb">
             <span class="crumb-section">{{ pageSection }}</span>
             <span class="crumb-sep">/</span>
@@ -288,7 +437,10 @@ onMounted(() => {
         <div class="top-actions">
           <form class="global-search" @submit.prevent="onQuickSearch">
             <Search :size="16" />
-            <input v-model="quickQuery" placeholder="Cari barang di stok inventaris..." />
+            <input
+              v-model="quickQuery"
+              :placeholder="activeModule === 'asset' ? 'Cari kode, nama, PIC, lokasi aset...' : 'Cari barang di stok inventaris...'"
+            />
           </form>
           <button
             class="icon-button notification"
@@ -299,7 +451,23 @@ onMounted(() => {
             <Bell :size="18" />
             <i v-if="alertCount > 0" />
           </button>
-          <span class="top-avatar">IN</span>
+          <button
+            type="button"
+            class="top-avatar-btn"
+            :title="`${auth.user?.fullName || 'Akun'} (${auth.roleLabel}) — Klik untuk keluar`"
+            aria-label="Keluar dari akun"
+            @click="handleSignOut"
+          >
+            <img
+              v-if="auth.user?.avatarUrl"
+              :src="auth.user.avatarUrl"
+              :alt="auth.user.fullName"
+              width="32"
+              height="32"
+              referrerpolicy="no-referrer"
+            />
+            <span v-else>{{ auth.userInitials }}</span>
+          </button>
         </div>
       </header>
       <div class="page-content">
@@ -311,9 +479,7 @@ onMounted(() => {
       </div>
       <footer class="app-footer">
         <a href="https://daysheet.id" target="_blank" rel="noopener noreferrer" class="footer-brand-bar" title="Kunjungi situs resmi DaySheet.id">
-          <span class="footer-logo-shine">
-            <img src="/daysheet-logo.png" alt="DaySheet.id" class="footer-brand-logo" />
-          </span>
+          <img src="/daysheet-logo.png" alt="DaySheet.id" width="22" height="22" class="footer-brand-logo" />
           <span class="footer-brand-sep" />
           <span class="footer-brand-copy">© {{ currentYear }} <strong>daysheet.id</strong> · All rights reserved</span>
         </a>
@@ -323,7 +489,6 @@ onMounted(() => {
     <BaseModal
       :open="showActivityModal"
       title="Pergerakan & Aktivitas Terbaru"
-      eyebrow="Monitor Real-Time"
       subtitle="Pantau seluruh arus mutasi gudang terbaru dan peringatan stok menipis atau habis."
       size="xl"
       @close="showActivityModal = false"
@@ -423,7 +588,7 @@ onMounted(() => {
                 <span class="status-pill" :class="v.stock_status">
                   {{ v.stock_status === 'out' ? 'Habis' : 'Menipis' }} · {{ formatNumber(v.total_available) }} {{ v.unit }}
                 </span>
-                <small>Klik lihat di Stok Inventaris →</small>
+                <small>Lihat di Stok Inventaris</small>
               </div>
             </button>
           </li>

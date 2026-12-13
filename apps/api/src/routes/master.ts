@@ -14,8 +14,8 @@ import type { AppEnv } from '../types'
 
 const COMPANY_SETTINGS_KEY = '_system/company-settings.json'
 const defaultCompany = {
-  name: 'PT Ria Industri',
-  tagline: 'Divisi K3 & Gudang APD',
+  name: 'INVENTRA',
+  tagline: 'Inventory & Asset Control',
   logoKey: null as string | null,
 }
 

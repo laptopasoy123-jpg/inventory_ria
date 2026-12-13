@@ -1,4 +1,9 @@
 import type {
+  AssetCategoryInput,
+  AssetExitInput,
+  AssetInput,
+  AssetLocationInput,
+  AssetPicInput,
   CategoryInput,
   ConditionTransferInput,
   DepartmentInput,
@@ -122,6 +127,48 @@ export interface InventoryService {
 
   createReimbursement(input: ReimbursementInput): Promise<string>
   getEmployeeLiabilities(): Promise<Record<string, unknown>[]>
+
+  // Asset Management Module
+  getAssetSummary(): Promise<{
+    categories: Record<string, unknown>[]
+    locations: Record<string, unknown>[]
+    pics: Record<string, unknown>[]
+    assets: Record<string, unknown>[]
+    nextCodes: Record<string, string>
+    stats: {
+      total: number
+      active: number
+      exited: number
+      sold: number
+      disposed: number
+      other_out: number
+      totalSoldValue: number
+      byCategory: Array<{
+        category_id: string
+        prefix: string
+        name: string
+        total: number
+        active: number
+        exited: number
+      }>
+      byLocation: Array<{
+        location: string
+        total: number
+        active: number
+        exited: number
+      }>
+    }
+  }>
+  saveAssetCategory(id: string | null, input: AssetCategoryInput): Promise<Record<string, unknown>>
+  deleteAssetCategory(id: string): Promise<void>
+  saveAssetLocation(id: string | null, input: AssetLocationInput): Promise<Record<string, unknown>>
+  deleteAssetLocation(id: string): Promise<void>
+  saveAssetPic(id: string | null, input: AssetPicInput): Promise<Record<string, unknown>>
+  deleteAssetPic(id: string): Promise<void>
+  saveAsset(id: string | null, input: AssetInput): Promise<Record<string, unknown>>
+  deleteAsset(id: string): Promise<void>
+  recordAssetExit(id: string, input: AssetExitInput): Promise<Record<string, unknown>>
+  restoreAsset(id: string): Promise<Record<string, unknown>>
 }
 
 export type StockConditionMap = Record<StockCondition, number>

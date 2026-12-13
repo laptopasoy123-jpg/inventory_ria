@@ -35,8 +35,8 @@ export const useMasterStore = defineStore('master', () => {
   const lastFetchedAt = ref(0)
   const lastCacheVersion = ref(-1)
   const company = ref<CompanySettings>({
-    name: 'PT Ria Industri',
-    tagline: 'Divisi K3 & Gudang APD',
+    name: 'INVENTRA',
+    tagline: 'Inventory & Asset Control',
     logoKey: null,
   })
   const categories = ref<Category[]>([])
@@ -64,8 +64,8 @@ export const useMasterStore = defineStore('master', () => {
   function applyCompany(next?: Partial<CompanySettings> | null) {
     if (!next) return
     company.value = {
-      name: next.name?.trim() || 'PT Ria Industri',
-      tagline: next.tagline?.trim() || 'Divisi K3 & Gudang APD',
+      name: next.name?.trim() || 'INVENTRA',
+      tagline: next.tagline?.trim() || 'Inventory & Asset Control',
       logoKey: next.logoKey ?? null,
     }
     if (typeof document !== 'undefined') {

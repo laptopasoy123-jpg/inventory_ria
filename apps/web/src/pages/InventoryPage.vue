@@ -827,7 +827,7 @@ onActivated(() => {
             <label class="search-field" style="width:240px;"><Search :size="15" /><input v-model="soSearch" placeholder="Cari No. SO, barang, petugas..." /></label>
             <ModernSelect v-model="soOfficerFilter" :options="soOfficerFilterOptions" compact searchable search-placeholder="Cari petugas..." />
             <ModernSelect v-model="soVarianceFilter" :options="soVarianceFilterOptions" compact searchable search-placeholder="Cari selisih..." />
-            <RouterLink :to="{ name: 'stocktakes' }" class="secondary-button xs">Buka Halaman Stok Opname →</RouterLink>
+            <RouterLink :to="{ name: 'stocktakes' }" class="secondary-button xs">Buka Halaman Stok Opname</RouterLink>
           </div>
         </div>
         <div class="table-wrap">

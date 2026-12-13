@@ -1,5 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type {
+  AssetCategoryInput,
+  AssetExitInput,
+  AssetInput,
+  AssetLocationInput,
+  AssetPicInput,
   CategoryInput,
   ConditionTransferInput,
   DepartmentInput,
@@ -1603,5 +1608,359 @@ export class SupabaseInventoryService implements InventoryService {
       .limit(2000)
     if (error) throw error
     return (data ?? []).filter((row: Record<string, unknown>) => Number(row.quantity) - Number(row.returned_quantity) - Number(row.resolved_lost_quantity) > 0)
+  }
+
+  // ============================================================
+  // Asset Management Module
+  // ============================================================
+  private formatAssetCode(prefix: string, seq: number): string {
+    return `${prefix.toUpperCase()}-${String(seq).padStart(3, '0')}`
+  }
+
+  private async computeNextAssetSequence(categoryId: string, prefix: string): Promise<{ seq: number; code: string }> {
+    const { data, error } = await this.db
+      .from('assets')
+      .select('sequence_no, code')
+      .eq('category_id', categoryId)
+    if (error) throw this.toErr(error)
+    let maxSeq = 0
+    for (const row of data ?? []) {
+      const seqNum = Number(row.sequence_no || 0)
+      if (seqNum > maxSeq) maxSeq = seqNum
+      const m = String(row.code || '').match(/(\d+)$/)
+      if (m) maxSeq = Math.max(maxSeq, Number(m[1]))
+    }
+    const nextSeq = maxSeq + 1
+    return { seq: nextSeq, code: this.formatAssetCode(prefix, nextSeq) }
+  }
+
+  async getAssetSummary() {
+    const [catRes, locRes, picRes, assetRes] = await Promise.all([
+      this.db.from('asset_categories').select('*').order('prefix', { ascending: true }),
+      this.db.from('asset_locations').select('*').order('name', { ascending: true }),
+      this.db.from('asset_pics').select('*').order('name', { ascending: true }),
+      this.db
+        .from('assets')
+        .select('*, asset_categories(id, prefix, name)')
+        .order('created_at', { ascending: false }),
+    ])
+    if (catRes.error) throw this.toErr(catRes.error, 'Tabel asset_categories belum tersedia. Jalankan migrasi 202612130001_assets_module.sql di Supabase.')
+    if (assetRes.error) throw this.toErr(assetRes.error, 'Tabel assets belum tersedia. Jalankan migrasi 202612130001_assets_module.sql di Supabase.')
+
+    const categories = (catRes.data ?? []) as Array<Record<string, unknown>>
+    const locations = (locRes.error ? [] : (locRes.data ?? [])) as Array<Record<string, unknown>>
+    const pics = (picRes.error ? [] : (picRes.data ?? [])) as Array<Record<string, unknown>>
+    const assets = (assetRes.data ?? []) as Array<Record<string, unknown>>
+
+    const maxSeqByCat = new Map<string, number>()
+    for (const a of assets) {
+      const cid = String(a.category_id || '')
+      const cur = maxSeqByCat.get(cid) ?? 0
+      const seqNum = Number(a.sequence_no || 0)
+      const m = String(a.code || '').match(/(\d+)$/)
+      const parsed = m ? Number(m[1]) : 0
+      maxSeqByCat.set(cid, Math.max(cur, seqNum, parsed))
+    }
+
+    const nextCodes: Record<string, string> = {}
+    const byCategory: Array<{ category_id: string; prefix: string; name: string; total: number; active: number; exited: number; totalValue: number; activeValue: number }> = []
+
+    for (const cat of categories) {
+      const cid = String(cat.id)
+      const prefix = String(cat.prefix || 'A').toUpperCase()
+      const nextSeq = (maxSeqByCat.get(cid) ?? 0) + 1
+      nextCodes[cid] = this.formatAssetCode(prefix, nextSeq)
+
+      const catAssets = assets.filter((a) => String(a.category_id) === cid)
+      const activeAssets = catAssets.filter((a) => a.status === 'active')
+      byCategory.push({
+        category_id: cid,
+        prefix,
+        name: String(cat.name || ''),
+        total: catAssets.length,
+        active: activeAssets.length,
+        exited: catAssets.length - activeAssets.length,
+        totalValue: catAssets.reduce((s, a) => s + Number(a.purchase_value || 0), 0),
+        activeValue: activeAssets.reduce((s, a) => s + Number(a.purchase_value || 0), 0),
+      })
+    }
+
+    const locMap = new Map<string, { location: string; total: number; active: number; exited: number; totalValue: number; activeValue: number }>()
+    for (const a of assets) {
+      const loc = String(a.location || 'Tanpa Lokasi').trim() || 'Tanpa Lokasi'
+      const cur = locMap.get(loc) || { location: loc, total: 0, active: 0, exited: 0, totalValue: 0, activeValue: 0 }
+      const val = Number(a.purchase_value || 0)
+      cur.total += 1
+      cur.totalValue += val
+      if (a.status === 'active') {
+        cur.active += 1
+        cur.activeValue += val
+      } else {
+        cur.exited += 1
+      }
+      locMap.set(loc, cur)
+    }
+    const byLocation = Array.from(locMap.values()).sort((a, b) => b.total - a.total)
+
+    const active = assets.filter((a) => a.status === 'active').length
+    const sold = assets.filter((a) => a.status === 'sold').length
+    const disposed = assets.filter((a) => a.status === 'disposed').length
+    const other_out = assets.filter((a) => a.status === 'other_out').length
+    const totalAssetValue = assets.reduce((sum, a) => sum + Number(a.purchase_value || 0), 0)
+    const activeAssetValue = assets
+      .filter((a) => a.status === 'active')
+      .reduce((sum, a) => sum + Number(a.purchase_value || 0), 0)
+    const exitedAssetValue = totalAssetValue - activeAssetValue
+    const totalSoldValue = assets
+      .filter((a) => a.status === 'sold')
+      .reduce((sum, a) => sum + Number(a.exit_value || 0), 0)
+
+    return {
+      categories,
+      locations,
+      pics,
+      assets,
+      nextCodes,
+      stats: {
+        total: assets.length,
+        active,
+        exited: assets.length - active,
+        sold,
+        disposed,
+        other_out,
+        totalAssetValue,
+        activeAssetValue,
+        exitedAssetValue,
+        totalSoldValue,
+        byCategory,
+        byLocation,
+      },
+    }
+  }
+
+  async saveAssetCategory(id: string | null, input: AssetCategoryInput) {
+    const prefix = input.prefix.trim().toUpperCase()
+    const payload = {
+      prefix,
+      name: input.name.trim(),
+      active: input.active ?? true,
+      updated_at: new Date().toISOString(),
+    }
+
+    if (id) {
+      const { data: oldCat } = await this.db
+        .from('asset_categories')
+        .select('prefix')
+        .eq('id', id)
+        .maybeSingle()
+
+      const { data, error } = await this.db
+        .from('asset_categories')
+        .update(payload)
+        .eq('id', id)
+        .select('*')
+        .single()
+      if (error) throw this.toErr(error)
+
+      if (oldCat && oldCat.prefix !== prefix) {
+        const { data: existingAssets } = await this.db
+          .from('assets')
+          .select('id, sequence_no')
+          .eq('category_id', id)
+        for (const row of existingAssets ?? []) {
+          await this.db
+            .from('assets')
+            .update({ code: this.formatAssetCode(prefix, Number(row.sequence_no || 1)), updated_at: new Date().toISOString() })
+            .eq('id', row.id)
+        }
+      }
+      return data as Record<string, unknown>
+    }
+
+    const { data, error } = await this.db
+      .from('asset_categories')
+      .insert(payload)
+      .select('*')
+      .single()
+    if (error) throw this.toErr(error)
+    return data as Record<string, unknown>
+  }
+
+  async deleteAssetCategory(id: string) {
+    const { count, error: cntErr } = await this.db
+      .from('assets')
+      .select('id', { count: 'exact', head: true })
+      .eq('category_id', id)
+    if (cntErr) throw this.toErr(cntErr)
+    if ((count ?? 0) > 0) {
+      throw new Error('Kategori tidak dapat dihapus karena sudah dipakai oleh data aset.')
+    }
+    const { error } = await this.db.from('asset_categories').delete().eq('id', id)
+    if (error) throw this.toErr(error)
+  }
+
+  async saveAssetLocation(id: string | null, input: AssetLocationInput) {
+    const name = input.name.trim()
+    const payload = { name, active: input.active ?? true, updated_at: new Date().toISOString() }
+    if (id) {
+      const { data: oldRow } = await this.db.from('asset_locations').select('name').eq('id', id).maybeSingle()
+      const { data, error } = await this.db.from('asset_locations').update(payload).eq('id', id).select('*').single()
+      if (error) throw this.toErr(error)
+      if (oldRow && oldRow.name !== name) {
+        await this.db.from('assets').update({ location: name, updated_at: payload.updated_at }).eq('location', oldRow.name)
+      }
+      return data as Record<string, unknown>
+    }
+    const { data, error } = await this.db.from('asset_locations').insert(payload).select('*').single()
+    if (error) throw this.toErr(error, 'Tabel asset_locations belum tersedia. Jalankan migrasi 202612130001_assets_module.sql.')
+    return data as Record<string, unknown>
+  }
+
+  async deleteAssetLocation(id: string) {
+    const { error } = await this.db.from('asset_locations').delete().eq('id', id)
+    if (error) throw this.toErr(error)
+  }
+
+  async saveAssetPic(id: string | null, input: AssetPicInput) {
+    const name = input.name.trim()
+    const payload = { name, active: input.active ?? true, updated_at: new Date().toISOString() }
+    if (id) {
+      const { data: oldRow } = await this.db.from('asset_pics').select('name').eq('id', id).maybeSingle()
+      const { data, error } = await this.db.from('asset_pics').update(payload).eq('id', id).select('*').single()
+      if (error) throw this.toErr(error)
+      if (oldRow && oldRow.name !== name) {
+        await this.db.from('assets').update({ pic: name, updated_at: payload.updated_at }).eq('pic', oldRow.name)
+      }
+      return data as Record<string, unknown>
+    }
+    const { data, error } = await this.db.from('asset_pics').insert(payload).select('*').single()
+    if (error) throw this.toErr(error, 'Tabel asset_pics belum tersedia. Jalankan migrasi 202612130001_assets_module.sql.')
+    return data as Record<string, unknown>
+  }
+
+  async deleteAssetPic(id: string) {
+    const { error } = await this.db.from('asset_pics').delete().eq('id', id)
+    if (error) throw this.toErr(error)
+  }
+
+  async saveAsset(id: string | null, input: AssetInput) {
+    const { data: cat, error: catErr } = await this.db
+      .from('asset_categories')
+      .select('id, prefix, name')
+      .eq('id', input.categoryId)
+      .maybeSingle()
+    if (catErr) throw this.toErr(catErr)
+    if (!cat) throw new Error('Kategori aset tidak ditemukan.')
+
+    const entryDate = new Date(input.entryDate).toISOString().slice(0, 10)
+    const nowIso = new Date().toISOString()
+
+    if (id) {
+      const { data: existing, error: exErr } = await this.db
+        .from('assets')
+        .select('*')
+        .eq('id', id)
+        .maybeSingle()
+      if (exErr) throw this.toErr(exErr)
+      if (!existing) throw new Error('Data aset tidak ditemukan.')
+
+      let code = String(existing.code)
+      let sequenceNo = Number(existing.sequence_no)
+
+      if (String(existing.category_id) !== input.categoryId) {
+        const next = await this.computeNextAssetSequence(input.categoryId, String(cat.prefix))
+        code = next.code
+        sequenceNo = next.seq
+      }
+
+      const { data, error } = await this.db
+        .from('assets')
+        .update({
+          category_id: input.categoryId,
+          code,
+          sequence_no: sequenceNo,
+          name: input.name.trim(),
+          brand_type: input.brandType?.trim() || null,
+          pic: input.pic.trim(),
+          location: input.location.trim(),
+          entry_date: entryDate,
+          purchase_value: Number(input.purchaseValue || 0),
+          photo_key: input.photoKey?.trim() || null,
+          notes: input.notes?.trim() || null,
+          updated_at: nowIso,
+        })
+        .eq('id', id)
+        .select('*, asset_categories(id, prefix, name)')
+        .single()
+      if (error) throw this.toErr(error, 'Jika error kolom baru, jalankan SQL SETUP_ASSET_AND_AUTH.sql atau 202612140004_asset_value.sql.')
+      return data as Record<string, unknown>
+    }
+
+    const next = await this.computeNextAssetSequence(input.categoryId, String(cat.prefix))
+    const { data, error } = await this.db
+      .from('assets')
+      .insert({
+        category_id: input.categoryId,
+        code: next.code,
+        sequence_no: next.seq,
+        name: input.name.trim(),
+        brand_type: input.brandType?.trim() || null,
+        pic: input.pic.trim(),
+        location: input.location.trim(),
+        entry_date: entryDate,
+        purchase_value: Number(input.purchaseValue || 0),
+        photo_key: input.photoKey?.trim() || null,
+        notes: input.notes?.trim() || null,
+        status: 'active',
+        updated_at: nowIso,
+      })
+      .select('*, asset_categories(id, prefix, name)')
+      .single()
+    if (error) throw this.toErr(error, 'Jika error kolom baru, jalankan SQL SETUP_ASSET_AND_AUTH.sql atau 202612140004_asset_value.sql.')
+    return data as Record<string, unknown>
+  }
+
+  async deleteAsset(id: string) {
+    const { error } = await this.db.from('assets').delete().eq('id', id)
+    if (error) throw this.toErr(error)
+  }
+
+  async recordAssetExit(id: string, input: AssetExitInput) {
+    const exitDate = new Date(input.exitDate).toISOString().slice(0, 10)
+    const { data, error } = await this.db
+      .from('assets')
+      .update({
+        status: input.exitType,
+        exit_type: input.exitType,
+        exit_date: exitDate,
+        exit_destination: input.exitDestination?.trim() || null,
+        exit_value: input.exitType === 'sold' ? Number(input.exitValue || 0) : 0,
+        exit_notes: input.exitNotes?.trim() || null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id)
+      .select('*, asset_categories(id, prefix, name)')
+      .single()
+    if (error) throw this.toErr(error)
+    return data as Record<string, unknown>
+  }
+
+  async restoreAsset(id: string) {
+    const { data, error } = await this.db
+      .from('assets')
+      .update({
+        status: 'active',
+        exit_type: null,
+        exit_date: null,
+        exit_destination: null,
+        exit_value: 0,
+        exit_notes: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id)
+      .select('*, asset_categories(id, prefix, name)')
+      .single()
+    if (error) throw this.toErr(error)
+    return data as Record<string, unknown>
   }
 }

@@ -1,4 +1,10 @@
 import type {
+  AssetCategoryInput,
+  AssetExitInput,
+  AssetInput,
+  AssetLocationInput,
+  AssetPicInput,
+  AssetStatus,
   CategoryInput,
   ConditionTransferInput,
   DepartmentInput,
@@ -63,6 +69,54 @@ interface LocalState {
     submitted_at: string | null; finalized_at: string | null; created_at: string;
     items: Array<{ id: string; variant_id: string; condition: StockCondition; system_quantity: number; physical_quantity: number; reason: string | null; adjustment_quantity: number | null }>
   }>
+  asset_categories: Array<{
+    id: string; prefix: string; name: string; active: boolean; created_at: string; updated_at: string
+  }>
+  asset_locations: Array<{
+    id: string; name: string; active: boolean; created_at: string; updated_at: string
+  }>
+  asset_pics: Array<{
+    id: string; name: string; active: boolean; created_at: string; updated_at: string
+  }>
+  assets: Array<{
+    id: string; category_id: string; code: string; sequence_no: number; name: string; brand_type: string | null;
+    pic: string; location: string; entry_date: string; purchase_value?: number; photo_key?: string | null; notes: string | null; status: AssetStatus;
+    exit_date: string | null; exit_type: 'sold' | 'disposed' | 'other_out' | null; exit_destination: string | null;
+    exit_value: number; exit_notes: string | null; created_at: string; updated_at: string
+  }>
+}
+
+function createDefaultAssetCategories() {
+  const now = new Date().toISOString()
+  return [
+    { id: crypto.randomUUID(), prefix: 'A', name: 'Elektronik', active: true, created_at: now, updated_at: now },
+    { id: crypto.randomUUID(), prefix: 'B', name: 'IT & Komputer', active: true, created_at: now, updated_at: now },
+    { id: crypto.randomUUID(), prefix: 'C', name: 'Furnitur & Kantor', active: true, created_at: now, updated_at: now },
+    { id: crypto.randomUUID(), prefix: 'D', name: 'Mesin & Peralatan', active: true, created_at: now, updated_at: now },
+    { id: crypto.randomUUID(), prefix: 'E', name: 'Kendaraan', active: true, created_at: now, updated_at: now },
+  ]
+}
+
+function createDefaultAssetLocations() {
+  const now = new Date().toISOString()
+  return ['Kantor Pusat', 'Gudang Utama', 'Ruang Meeting', 'Workshop / Lapangan', 'Pos Security'].map((name) => ({
+    id: crypto.randomUUID(),
+    name,
+    active: true,
+    created_at: now,
+    updated_at: now,
+  }))
+}
+
+function createDefaultAssetPics() {
+  const now = new Date().toISOString()
+  return ['General Affairs (GA)', 'IT Support', 'Kepala Gudang', 'Tim Operasional', 'HSE / K3'].map((name) => ({
+    id: crypto.randomUUID(),
+    name,
+    active: true,
+    created_at: now,
+    updated_at: now,
+  }))
 }
 
 function createInitialState(): LocalState {
@@ -86,6 +140,10 @@ function createInitialState(): LocalState {
     issuances: [],
     returns: [],
     stocktakes: [],
+    asset_categories: createDefaultAssetCategories(),
+    asset_locations: createDefaultAssetLocations(),
+    asset_pics: createDefaultAssetPics(),
+    assets: [],
   }
 }
 
@@ -98,6 +156,16 @@ export class LocalInventoryService implements InventoryService {
     const normalize = (s: LocalState) => {
       if (!s.officers) s.officers = []
       if (!s.seq.po) s.seq.po = s.procurements.length
+      if (!Array.isArray(s.asset_categories) || s.asset_categories.length === 0) {
+        s.asset_categories = createDefaultAssetCategories()
+      }
+      if (!Array.isArray(s.asset_locations) || s.asset_locations.length === 0) {
+        s.asset_locations = createDefaultAssetLocations()
+      }
+      if (!Array.isArray(s.asset_pics) || s.asset_pics.length === 0) {
+        s.asset_pics = createDefaultAssetPics()
+      }
+      if (!Array.isArray(s.assets)) s.assets = []
       s.suppliers = s.suppliers.map((sup) => ({ ...sup, vendor_type: sup.vendor_type ?? 'supplier' }))
       return s
     }
@@ -1982,5 +2050,337 @@ export class LocalInventoryService implements InventoryService {
       }
     }
     return rows
+  }
+
+  // ============================================================
+  // Asset Management Module
+  // ============================================================
+  private formatAssetCode(prefix: string, seq: number): string {
+    return `${prefix.toUpperCase()}-${String(seq).padStart(3, '0')}`
+  }
+
+  private nextAssetSeqForCategory(state: LocalState, categoryId: string): number {
+    let maxSeq = 0
+    for (const a of state.assets) {
+      if (a.category_id === categoryId) {
+        maxSeq = Math.max(maxSeq, Number(a.sequence_no || 0))
+        const m = String(a.code || '').match(/(\d+)$/)
+        if (m) maxSeq = Math.max(maxSeq, Number(m[1]))
+      }
+    }
+    return maxSeq + 1
+  }
+
+  private enrichAsset(state: LocalState, a: LocalState['assets'][number]): Record<string, unknown> {
+    const cat = state.asset_categories.find((c) => c.id === a.category_id)
+    return {
+      ...a,
+      asset_categories: cat ? { id: cat.id, prefix: cat.prefix, name: cat.name } : null,
+    }
+  }
+
+  async getAssetSummary() {
+    const state = await this.load()
+    const categories = [...state.asset_categories].sort((a, b) => a.prefix.localeCompare(b.prefix))
+    const locations = [...state.asset_locations].sort((a, b) => a.name.localeCompare(b.name))
+    const pics = [...state.asset_pics].sort((a, b) => a.name.localeCompare(b.name))
+    const assets = [...state.assets]
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((a) => this.enrichAsset(state, a))
+
+    const nextCodes: Record<string, string> = {}
+    const byCategory: Array<{ category_id: string; prefix: string; name: string; total: number; active: number; exited: number; totalValue: number; activeValue: number }> = []
+
+    for (const cat of categories) {
+      const nextSeq = this.nextAssetSeqForCategory(state, cat.id)
+      nextCodes[cat.id] = this.formatAssetCode(cat.prefix, nextSeq)
+      const catAssets = state.assets.filter((a) => a.category_id === cat.id)
+      const activeAssets = catAssets.filter((a) => a.status === 'active')
+      byCategory.push({
+        category_id: cat.id,
+        prefix: cat.prefix,
+        name: cat.name,
+        total: catAssets.length,
+        active: activeAssets.length,
+        exited: catAssets.length - activeAssets.length,
+        totalValue: catAssets.reduce((s, a) => s + Number(a.purchase_value || 0), 0),
+        activeValue: activeAssets.reduce((s, a) => s + Number(a.purchase_value || 0), 0),
+      })
+    }
+
+    const locMap = new Map<string, { location: string; total: number; active: number; exited: number; totalValue: number; activeValue: number }>()
+    for (const a of state.assets) {
+      const loc = (a.location || 'Tanpa Lokasi').trim() || 'Tanpa Lokasi'
+      const cur = locMap.get(loc) || { location: loc, total: 0, active: 0, exited: 0, totalValue: 0, activeValue: 0 }
+      const val = Number(a.purchase_value || 0)
+      cur.total += 1
+      cur.totalValue += val
+      if (a.status === 'active') {
+        cur.active += 1
+        cur.activeValue += val
+      } else {
+        cur.exited += 1
+      }
+      locMap.set(loc, cur)
+    }
+    const byLocation = Array.from(locMap.values()).sort((a, b) => b.total - a.total)
+
+    const active = state.assets.filter((a) => a.status === 'active').length
+    const sold = state.assets.filter((a) => a.status === 'sold').length
+    const disposed = state.assets.filter((a) => a.status === 'disposed').length
+    const other_out = state.assets.filter((a) => a.status === 'other_out').length
+    const totalAssetValue = state.assets.reduce((sum, a) => sum + Number(a.purchase_value || 0), 0)
+    const activeAssetValue = state.assets
+      .filter((a) => a.status === 'active')
+      .reduce((sum, a) => sum + Number(a.purchase_value || 0), 0)
+    const exitedAssetValue = totalAssetValue - activeAssetValue
+    const totalSoldValue = state.assets
+      .filter((a) => a.status === 'sold')
+      .reduce((sum, a) => sum + Number(a.exit_value || 0), 0)
+
+    return {
+      categories,
+      locations,
+      pics,
+      assets,
+      nextCodes,
+      stats: {
+        total: state.assets.length,
+        active,
+        exited: state.assets.length - active,
+        sold,
+        disposed,
+        other_out,
+        totalAssetValue,
+        activeAssetValue,
+        exitedAssetValue,
+        totalSoldValue,
+        byCategory,
+        byLocation,
+      },
+    }
+  }
+
+  async saveAssetCategory(id: string | null, input: AssetCategoryInput) {
+    const state = await this.load()
+    const prefix = input.prefix.trim().toUpperCase()
+    const name = input.name.trim()
+    const now = new Date().toISOString()
+
+    if (state.asset_categories.some((c) => c.id !== id && c.prefix.toUpperCase() === prefix)) {
+      throw new Error(`Kode huruf kategori "${prefix}" sudah dipakai.`)
+    }
+    if (state.asset_categories.some((c) => c.id !== id && c.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error(`Nama kategori "${name}" sudah ada.`)
+    }
+
+    if (id) {
+      const cat = state.asset_categories.find((c) => c.id === id)
+      if (!cat) throw new Error('Kategori aset tidak ditemukan.')
+      const oldPrefix = cat.prefix
+      cat.prefix = prefix
+      cat.name = name
+      cat.active = input.active ?? true
+      cat.updated_at = now
+      if (oldPrefix !== prefix) {
+        for (const a of state.assets) {
+          if (a.category_id === id) {
+            a.code = this.formatAssetCode(prefix, a.sequence_no)
+            a.updated_at = now
+          }
+        }
+      }
+      await this.save(state)
+      return cat
+    }
+
+    const row = {
+      id: crypto.randomUUID(),
+      prefix,
+      name,
+      active: input.active ?? true,
+      created_at: now,
+      updated_at: now,
+    }
+    state.asset_categories.push(row)
+    await this.save(state)
+    return row
+  }
+
+  async deleteAssetCategory(id: string) {
+    const state = await this.load()
+    if (state.assets.some((a) => a.category_id === id)) {
+      throw new Error('Kategori tidak dapat dihapus karena sudah dipakai oleh data aset.')
+    }
+    state.asset_categories = state.asset_categories.filter((c) => c.id !== id)
+    await this.save(state)
+  }
+
+  async saveAssetLocation(id: string | null, input: AssetLocationInput) {
+    const state = await this.load()
+    const name = input.name.trim()
+    const now = new Date().toISOString()
+    if (state.asset_locations.some((l) => l.id !== id && l.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error(`Lokasi "${name}" sudah ada.`)
+    }
+    if (id) {
+      const loc = state.asset_locations.find((l) => l.id === id)
+      if (!loc) throw new Error('Lokasi aset tidak ditemukan.')
+      const oldName = loc.name
+      loc.name = name
+      loc.active = input.active ?? true
+      loc.updated_at = now
+      if (oldName !== name) {
+        for (const a of state.assets) {
+          if (a.location === oldName) {
+            a.location = name
+            a.updated_at = now
+          }
+        }
+      }
+      await this.save(state)
+      return loc
+    }
+    const row = { id: crypto.randomUUID(), name, active: input.active ?? true, created_at: now, updated_at: now }
+    state.asset_locations.push(row)
+    await this.save(state)
+    return row
+  }
+
+  async deleteAssetLocation(id: string) {
+    const state = await this.load()
+    state.asset_locations = state.asset_locations.filter((l) => l.id !== id)
+    await this.save(state)
+  }
+
+  async saveAssetPic(id: string | null, input: AssetPicInput) {
+    const state = await this.load()
+    const name = input.name.trim()
+    const now = new Date().toISOString()
+    if (state.asset_pics.some((p) => p.id !== id && p.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error(`PIC "${name}" sudah ada.`)
+    }
+    if (id) {
+      const pic = state.asset_pics.find((p) => p.id === id)
+      if (!pic) throw new Error('PIC aset tidak ditemukan.')
+      const oldName = pic.name
+      pic.name = name
+      pic.active = input.active ?? true
+      pic.updated_at = now
+      if (oldName !== name) {
+        for (const a of state.assets) {
+          if (a.pic === oldName) {
+            a.pic = name
+            a.updated_at = now
+          }
+        }
+      }
+      await this.save(state)
+      return pic
+    }
+    const row = { id: crypto.randomUUID(), name, active: input.active ?? true, created_at: now, updated_at: now }
+    state.asset_pics.push(row)
+    await this.save(state)
+    return row
+  }
+
+  async deleteAssetPic(id: string) {
+    const state = await this.load()
+    state.asset_pics = state.asset_pics.filter((p) => p.id !== id)
+    await this.save(state)
+  }
+
+  async saveAsset(id: string | null, input: AssetInput) {
+    const state = await this.load()
+    const cat = state.asset_categories.find((c) => c.id === input.categoryId)
+    if (!cat) throw new Error('Kategori aset tidak ditemukan.')
+
+    const entryDate = new Date(input.entryDate).toISOString().slice(0, 10)
+    const now = new Date().toISOString()
+
+    if (id) {
+      const existing = state.assets.find((a) => a.id === id)
+      if (!existing) throw new Error('Data aset tidak ditemukan.')
+      if (existing.category_id !== input.categoryId) {
+        const nextSeq = this.nextAssetSeqForCategory(state, input.categoryId)
+        existing.category_id = input.categoryId
+        existing.sequence_no = nextSeq
+        existing.code = this.formatAssetCode(cat.prefix, nextSeq)
+      }
+      existing.name = input.name.trim()
+      existing.brand_type = input.brandType?.trim() || null
+      existing.pic = input.pic.trim()
+      existing.location = input.location.trim()
+      existing.entry_date = entryDate
+      existing.purchase_value = Number(input.purchaseValue || 0)
+      existing.photo_key = input.photoKey?.trim() || null
+      existing.notes = input.notes?.trim() || null
+      existing.updated_at = now
+      await this.save(state)
+      return this.enrichAsset(state, existing)
+    }
+
+    const nextSeq = this.nextAssetSeqForCategory(state, input.categoryId)
+    const row: LocalState['assets'][number] = {
+      id: crypto.randomUUID(),
+      category_id: input.categoryId,
+      code: this.formatAssetCode(cat.prefix, nextSeq),
+      sequence_no: nextSeq,
+      name: input.name.trim(),
+      brand_type: input.brandType?.trim() || null,
+      pic: input.pic.trim(),
+      location: input.location.trim(),
+      entry_date: entryDate,
+      purchase_value: Number(input.purchaseValue || 0),
+      photo_key: input.photoKey?.trim() || null,
+      notes: input.notes?.trim() || null,
+      status: 'active',
+      exit_date: null,
+      exit_type: null,
+      exit_destination: null,
+      exit_value: 0,
+      exit_notes: null,
+      created_at: now,
+      updated_at: now,
+    }
+    state.assets.push(row)
+    await this.save(state)
+    return this.enrichAsset(state, row)
+  }
+
+  async deleteAsset(id: string) {
+    const state = await this.load()
+    state.assets = state.assets.filter((a) => a.id !== id)
+    await this.save(state)
+  }
+
+  async recordAssetExit(id: string, input: AssetExitInput) {
+    const state = await this.load()
+    const row = state.assets.find((a) => a.id === id)
+    if (!row) throw new Error('Data aset tidak ditemukan.')
+    row.status = input.exitType
+    row.exit_type = input.exitType
+    row.exit_date = new Date(input.exitDate).toISOString().slice(0, 10)
+    row.exit_destination = input.exitDestination?.trim() || null
+    row.exit_value = input.exitType === 'sold' ? Number(input.exitValue || 0) : 0
+    row.exit_notes = input.exitNotes?.trim() || null
+    row.updated_at = new Date().toISOString()
+    await this.save(state)
+    return this.enrichAsset(state, row)
+  }
+
+  async restoreAsset(id: string) {
+    const state = await this.load()
+    const row = state.assets.find((a) => a.id === id)
+    if (!row) throw new Error('Data aset tidak ditemukan.')
+    row.status = 'active'
+    row.exit_type = null
+    row.exit_date = null
+    row.exit_destination = null
+    row.exit_value = 0
+    row.exit_notes = null
+    row.updated_at = new Date().toISOString()
+    await this.save(state)
+    return this.enrichAsset(state, row)
   }
 }

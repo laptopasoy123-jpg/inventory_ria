@@ -27,8 +27,14 @@ export class ApiError extends Error {
 const getCache = new Map<string, { ts: number; data: unknown }>()
 const inFlightGets = new Map<string, Promise<unknown>>()
 const GET_CACHE_TTL_MS = 120_000
+const MAX_CACHE_ENTRIES = 80
 const dateCache = new Map<string, string>()
 let cacheVersion = 0
+let authTokenProvider: (() => string) | null = null
+
+export function setApiAuthTokenProvider(provider: (() => string) | null) {
+  authTokenProvider = provider
+}
 
 export function getApiCacheVersion() {
   return cacheVersion
@@ -56,34 +62,64 @@ export function prefetchApi(path: string) {
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method || 'GET').toUpperCase()
   const isGet = method === 'GET'
+  const skipCache = path.startsWith('/api/auth/')
 
-  if (isGet) {
+  if (isGet && !skipCache) {
     const cached = getCache.get(path)
     if (cached && Date.now() - cached.ts < GET_CACHE_TTL_MS) {
       return cached.data as T
     }
     const existing = inFlightGets.get(path)
     if (existing) return existing as Promise<T>
-  } else {
+  } else if (!isGet) {
     cacheVersion += 1
-    getCache.clear()
+    if (path.startsWith('/api/assets')) {
+      invalidateApiCache('/api/assets')
+    } else if (path.startsWith('/api/master')) {
+      getCache.clear()
+    } else if (!path.startsWith('/api/auth')) {
+      for (const key of getCache.keys()) {
+        if (!key.startsWith('/api/assets')) getCache.delete(key)
+      }
+    }
   }
 
   const run = async (): Promise<T> => {
     const headers = new Headers(init.headers)
+    if (!headers.has('Authorization') && authTokenProvider) {
+      const token = authTokenProvider()
+      if (token) headers.set('Authorization', `Bearer ${token}`)
+    }
     if (!isGet && init.body !== undefined && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json')
     }
     const response = await fetch(`${baseUrl}${path}`, { ...init, headers })
     const body = await response.json().catch(() => ({ message: 'Respons server tidak valid' }))
-    if (!response.ok) throw new ApiError(body.message || 'Permintaan gagal', response.status)
-    if (isGet) {
+    if (!response.ok) {
+      let msg = typeof body?.message === 'string' && body.message ? body.message : ''
+      if (!msg && body?.error?.issues?.[0]?.message) {
+        msg = String(body.error.issues[0].message)
+      } else if (!msg && typeof body?.error?.message === 'string') {
+        try {
+          const parsed = JSON.parse(body.error.message)
+          if (Array.isArray(parsed) && parsed[0]?.message) msg = String(parsed[0].message)
+        } catch {
+          msg = body.error.message
+        }
+      }
+      throw new ApiError(msg || 'Permintaan gagal', response.status)
+    }
+    if (isGet && !skipCache) {
+      if (getCache.size >= MAX_CACHE_ENTRIES) {
+        const oldestKey = getCache.keys().next().value
+        if (oldestKey) getCache.delete(oldestKey)
+      }
       getCache.set(path, { ts: Date.now(), data: body })
     }
     return body
   }
 
-  if (isGet) {
+  if (isGet && !skipCache) {
     const p = run().finally(() => inFlightGets.delete(path))
     inFlightGets.set(path, p)
     return p

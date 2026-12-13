@@ -43,8 +43,8 @@ function drawCoverBanner(
     }
   }
 
-  const companyName = (options.companyName || 'PT RIA INDUSTRI').toUpperCase()
-  const tagline = options.companyTagline || 'INVENTRA · Divisi K3 & Pengendalian Inventaris APD'
+  const companyName = (options.companyName || 'INVENTRA').toUpperCase()
+  const tagline = options.companyTagline || 'Inventory & Asset Control'
 
   doc.setTextColor(255, 255, 255)
   doc.setFont('helvetica', 'bold')
@@ -68,7 +68,7 @@ function drawCoverBanner(
 }
 
 function drawRunningHeader(doc: jsPDF, pageWidth: number, margin: number, options: PdfReportOptions) {
-  const companyName = (options.companyName || 'PT RIA INDUSTRI').toUpperCase()
+  const companyName = (options.companyName || 'INVENTRA').toUpperCase()
   doc.setFillColor(246, 250, 250)
   doc.rect(0, 0, pageWidth, 14, 'F')
   doc.setDrawColor(11, 125, 114)
@@ -206,7 +206,7 @@ export function generateInventoryPdf(options: PdfReportOptions) {
     doc.addPage()
     cursorY = 24
   }
-  const companyLabel = options.companyName || 'PT Ria Industri'
+  const companyLabel = options.companyName || 'INVENTRA'
   const sigW = (pageWidth - margin * 2 - 16) / 3
   const sigLabels = [
     'Disiapkan oleh,\nAdmin Gudang APD',

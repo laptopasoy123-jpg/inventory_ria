@@ -549,7 +549,7 @@ watch(selectedYear, (val) => {
         </p>
       </div>
       <button v-if="totalAttentionCount > 0" type="button" class="secondary-button xs" @click="openDashboardHistory('attention')">
-        Lihat {{ totalAttentionCount }} Barang →
+        Lihat {{ totalAttentionCount }} Barang
       </button>
     </section>
 
@@ -667,7 +667,7 @@ watch(selectedYear, (val) => {
       <article class="panel attention-panel">
         <div class="panel-header">
           <div><h3>Barang Habis &amp; Menipis</h3><p>Klik barang untuk lihat riwayat keluar/masuknya</p></div>
-          <RouterLink :to="{ name: 'inventory', query: { status: 'attention' } }">Semua stok →</RouterLink>
+          <RouterLink :to="{ name: 'inventory', query: { status: 'attention' } }">Semua stok</RouterLink>
         </div>
         <div class="table-wrap">
           <table>
@@ -696,7 +696,7 @@ watch(selectedYear, (val) => {
       <article class="panel attention-panel">
         <div class="panel-header">
           <div><h3>Pengadaan Sedang Berjalan</h3><p>Barang yang sudah dipesan dan ditunggu kedatangannya</p></div>
-          <RouterLink :to="{ name: 'procurements' }">Kelola PO →</RouterLink>
+          <RouterLink :to="{ name: 'procurements' }">Kelola PO</RouterLink>
         </div>
         <div class="proc-mini-list">
           <button
@@ -726,7 +726,7 @@ watch(selectedYear, (val) => {
           <h3>Pergerakan &amp; Aktivitas Terbaru</h3>
           <p>6 aktivitas keluar/masuk stok terakhir di gudang</p>
         </div>
-        <RouterLink :to="{ name: 'reports' }">Lihat semua di Laporan →</RouterLink>
+        <RouterLink :to="{ name: 'reports' }">Lihat semua di Laporan</RouterLink>
       </div>
       <ul v-if="recentMovements.length" class="activity-feed-list compact" style="margin-top:12px;">
         <li v-for="m in recentMovements" :key="m.id" class="activity-feed-item">

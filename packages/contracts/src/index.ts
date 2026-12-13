@@ -236,6 +236,107 @@ export const companySettingsSchema = z.object({
 })
 export type CompanySettingsInput = z.infer<typeof companySettingsSchema>
 
+// ============================================================
+// Asset Management Module Contracts
+// ============================================================
+export const assetStatuses = ['active', 'sold', 'disposed', 'other_out'] as const
+export const assetExitTypes = ['sold', 'disposed', 'other_out'] as const
+export type AssetStatus = (typeof assetStatuses)[number]
+export type AssetExitType = (typeof assetExitTypes)[number]
+
+export const assetCategorySchema = z.object({
+  prefix: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{1,4}$/, 'Kode huruf kategori harus 1–4 huruf (A–Z)'),
+  name: z.string().trim().min(2, 'Nama kategori minimal 2 karakter').max(120),
+  active: z.boolean().default(true),
+})
+
+export const assetLocationSchema = z.object({
+  name: z.string().trim().min(2, 'Nama lokasi minimal 2 karakter').max(160),
+  active: z.boolean().default(true),
+})
+
+export const assetPicSchema = z.object({
+  name: z.string().trim().min(2, 'Nama PIC minimal 2 karakter').max(140),
+  active: z.boolean().default(true),
+})
+
+export const assetSchema = z.object({
+  categoryId: z.string().uuid('Kategori aset wajib dipilih'),
+  name: z.string().trim().min(2, 'Nama barang minimal 2 karakter').max(180),
+  brandType: z.string().trim().max(180).nullable().optional(),
+  pic: z.string().trim().min(2, 'PIC wajib dipilih').max(140),
+  location: z.string().trim().min(2, 'Lokasi wajib dipilih').max(180),
+  entryDate: z.coerce.date(),
+  purchaseValue: z.coerce.number().min(0).default(0),
+  photoKey: z.string().trim().max(500).nullable().optional(),
+  notes: z.string().trim().max(1000).nullable().optional(),
+})
+
+export const assetExitSchema = z.object({
+  exitType: z.enum(assetExitTypes),
+  exitDate: z.coerce.date(),
+  exitDestination: z.string().trim().max(240).nullable().optional(),
+  exitValue: z.coerce.number().min(0).default(0),
+  exitNotes: z.string().trim().max(1000).nullable().optional(),
+})
+
+export type AssetCategoryInput = z.infer<typeof assetCategorySchema>
+export type AssetLocationInput = z.infer<typeof assetLocationSchema>
+export type AssetPicInput = z.infer<typeof assetPicSchema>
+export type AssetInput = z.infer<typeof assetSchema>
+export type AssetExitInput = z.infer<typeof assetExitSchema>
+
+// ============================================================
+// Authentication & Master Quota Contracts
+// ============================================================
+export const accountTypes = ['master', 'staff'] as const
+export type AccountType = (typeof accountTypes)[number]
+
+export const authRegisterSchema = z.object({
+  fullName: z.string().trim().min(2, 'Nama lengkap minimal 2 karakter').max(120),
+  email: z.string().trim().toLowerCase().email('Format email tidak valid').max(180),
+  password: z.string().min(8, 'Kata sandi minimal 8 karakter').max(128),
+  accountType: z.enum(accountTypes).default('staff'),
+})
+
+export const authLoginSchema = z.object({
+  email: z.string().trim().toLowerCase().email('Format email tidak valid').max(180),
+  password: z.string().min(1, 'Kata sandi wajib diisi').max(128),
+})
+
+export const authForgotSchema = z.object({
+  email: z.string().trim().toLowerCase().email('Format email tidak valid').max(180),
+})
+
+export const authResetLocalSchema = z.object({
+  token: z.string().trim().min(6, 'Token reset tidak valid'),
+  password: z.string().min(8, 'Kata sandi baru minimal 8 karakter').max(128),
+})
+
+export const authSyncProfileSchema = z.object({
+  intent: z.enum(['login', 'register']).default('login'),
+  desiredAccountType: z.enum(accountTypes).optional(),
+  email: z.string().trim().email().max(180).optional(),
+  fullName: z.string().trim().max(120).optional(),
+  avatarUrl: z.string().trim().max(500).nullable().optional(),
+})
+
+export const authUserApprovalSchema = z.object({
+  approvalStatus: z.enum(['pending', 'approved', 'rejected']).optional(),
+  canViewInventory: z.boolean().optional(),
+  canViewAssets: z.boolean().optional(),
+  active: z.boolean().optional(),
+})
+
+export type AuthRegisterInput = z.infer<typeof authRegisterSchema>
+export type AuthLoginInput = z.infer<typeof authLoginSchema>
+export type AuthSyncProfileInput = z.infer<typeof authSyncProfileSchema>
+export type AuthUserApprovalInput = z.infer<typeof authUserApprovalSchema>
+
 export type CategoryInput = z.infer<typeof categorySchema>
 export type DepartmentInput = z.infer<typeof departmentSchema>
 export type SupplierInput = z.infer<typeof supplierSchema>
