@@ -24,7 +24,7 @@ const props = withDefaults(
   }>(),
   {
     placeholder: '-- Pilih opsi --',
-    searchable: undefined,
+    searchable: true,
     disabled: false,
     required: false,
     compact: false,
@@ -48,9 +48,7 @@ const selectedOption = computed(() =>
   props.options.find((o) => o.value === props.modelValue) || null,
 )
 
-const showSearch = computed(() =>
-  props.searchable !== undefined ? props.searchable : props.options.length >= 6,
-)
+const showSearch = computed(() => true)
 
 const filteredOptions = computed(() => {
   if (!isOpen.value) return []

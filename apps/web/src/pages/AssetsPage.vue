@@ -61,7 +61,7 @@ import {
   type AssetSummaryPayload,
 } from '@/lib/asset-helpers'
 
-type AssetTab = 'list' | 'exits'
+type AssetTab = 'list' | 'archives' | 'exits'
 
 const route = useRoute()
 const router = useRouter()
@@ -152,7 +152,13 @@ const showDetailModal = ref(false)
 const detailAsset = ref<AssetRecord | null>(null)
 
 function syncFromRoute() {
-  activeTab.value = route.name === 'assets-out' || route.meta.tab === 'exits' ? 'exits' : 'list'
+  if (route.name === 'assets-out' || route.meta.tab === 'exits') {
+    activeTab.value = 'exits'
+  } else if (route.query.tab === 'archives') {
+    activeTab.value = 'archives'
+  } else {
+    activeTab.value = 'list'
+  }
   if (typeof route.query.search === 'string' && route.query.search.trim()) {
     search.value = route.query.search.trim()
   }
@@ -173,14 +179,19 @@ function syncFromRoute() {
 function goTab(tab: AssetTab) {
   activeTab.value = tab
   page.value = 1
-  const targetName = tab === 'exits' ? 'assets-out' : 'assets'
-  if (route.name !== targetName) {
-    void router.push({ name: targetName })
+  if (tab === 'exits') {
+    if (route.name !== 'assets-out') void router.push({ name: 'assets-out' })
+  } else if (tab === 'archives') {
+    void router.push({ name: 'assets', query: { tab: 'archives' } })
+  } else {
+    if (route.name !== 'assets' || route.query.tab === 'archives') {
+      void router.push({ name: 'assets' })
+    }
   }
 }
 
 watch(
-  () => [route.name, route.query.search, route.query.category, route.query.location, route.query.status, route.query.exitType, route.query.action],
+  () => [route.name, route.query.tab, route.query.search, route.query.category, route.query.location, route.query.status, route.query.exitType, route.query.action],
   () => {
     syncFromRoute()
     page.value = 1
@@ -467,13 +478,35 @@ const exitedAssets = computed(() => {
     .sort((a, b) => (b.exit_date || '').localeCompare(a.exit_date || ''))
 })
 
-const activeRowsCount = computed(() =>
-  activeTab.value === 'exits' ? exitedAssets.value.length : filteredAssets.value.length,
-)
+const filteredArchives = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  return codeArchives.value.filter((arch) => {
+    if (categoryFilter.value !== 'all' && arch.category_id !== categoryFilter.value) return false
+    if (!q) return true
+    return (
+      arch.code.toLowerCase().includes(q) ||
+      arch.asset_name.toLowerCase().includes(q) ||
+      (arch.new_code || '').toLowerCase().includes(q) ||
+      (arch.current_code || '').toLowerCase().includes(q) ||
+      (arch.notes || '').toLowerCase().includes(q)
+    )
+  })
+})
+
+const activeRowsCount = computed(() => {
+  if (activeTab.value === 'exits') return exitedAssets.value.length
+  if (activeTab.value === 'archives') return filteredArchives.value.length
+  return filteredAssets.value.length
+})
 
 const pagedAssets = computed(() => {
   const start = (page.value - 1) * PAGE_SIZE
   return filteredAssets.value.slice(start, start + PAGE_SIZE)
+})
+
+const pagedArchives = computed(() => {
+  const start = (page.value - 1) * PAGE_SIZE
+  return filteredArchives.value.slice(start, start + PAGE_SIZE)
 })
 
 const pagedExitedAssets = computed(() => {
@@ -506,15 +539,11 @@ function openCreateAsset() {
     return
   }
   editingAsset.value = null
-  const defaultItem = itemNames.value.find((i) => i.active)
-  assetForm.categoryId =
-    categoryFilter.value !== 'all'
-      ? categoryFilter.value
-      : defaultItem?.category_id || categories.value.find((c) => c.active)?.id || categories.value[0]?.id || ''
-  assetForm.name = defaultItem?.name || ''
+  assetForm.categoryId = ''
+  assetForm.name = ''
   assetForm.brandType = ''
-  assetForm.pic = picSelectOptions.value[0]?.value || ''
-  assetForm.location = locationSelectOptions.value[0]?.value || ''
+  assetForm.pic = ''
+  assetForm.location = ''
   assetForm.entryDate = todayIso()
   assetForm.purchaseValue = 0
   assetForm.photoKey = ''
@@ -641,7 +670,7 @@ function openExitModal(a?: AssetRecord) {
     exitForm.exitNotes = a.exit_notes || ''
   } else {
     editingExitAsset.value = null
-    exitForm.assetId = activeAssetsList.value[0]?.id || ''
+    exitForm.assetId = ''
     exitForm.exitType = 'sold'
     exitForm.exitDate = todayIso()
     exitForm.exitValue = 0
@@ -882,6 +911,9 @@ function exportAssetsCsv() {
         <button type="button" :class="{ active: activeTab === 'list' }" @click="goTab('list')">
           Daftar Aset ({{ stats.total }})
         </button>
+        <button type="button" :class="{ active: activeTab === 'archives' }" @click="goTab('archives')">
+          Arsip Kode ({{ codeArchives.length }})
+        </button>
         <button type="button" :class="{ active: activeTab === 'exits' }" @click="goTab('exits')">
           Rekap Aset Keluar ({{ stats.exited }})
         </button>
@@ -889,13 +921,15 @@ function exportAssetsCsv() {
 
       <div class="table-toolbar filter-toolbar-rich">
         <label class="search-field">
-          <Search :size="16" />
+          <Search :size="16" aria-hidden="true" />
           <input
             v-model="search"
             :placeholder="
               activeTab === 'exits'
                 ? 'Cari kode, nama barang, PIC, lokasi, keterangan...'
-                : 'Cari kode (A-001), nama barang, merk, PIC, lokasi...'
+                : activeTab === 'archives'
+                  ? 'Cari kode arsip (E-001, A-004), nama barang, atau kode baru...'
+                  : 'Cari kode (A-001), nama barang, merk, PIC, lokasi...'
             "
           />
         </label>
@@ -904,9 +938,9 @@ function exportAssetsCsv() {
           <ModernSelect v-model="locationFilter" :options="locationFilterOptions" compact searchable search-placeholder="Cari lokasi..." />
           <ModernSelect v-model="statusFilter" :options="statusFilterOptions" compact />
         </template>
-        <ModernSelect v-else v-model="exitTypeFilter" :options="exitTypeFilterOptions" compact />
+        <ModernSelect v-else-if="activeTab === 'exits'" v-model="exitTypeFilter" :options="exitTypeFilterOptions" compact />
         <button v-if="hasFilters" type="button" class="secondary-button xs" @click="resetFilters">
-          <RotateCcw :size="13" /> Reset
+          <RotateCcw :size="13" aria-hidden="true" /> Reset
         </button>
       </div>
 
@@ -1005,7 +1039,57 @@ function exportAssetsCsv() {
         </table>
       </div>
 
-      <!-- TAB 2: COMPACT REKAP ASET KELUAR -->
+      <!-- TAB 2: ARSIP KODE TERPAKAI -->
+      <div v-else-if="activeTab === 'archives'" class="table-wrap">
+        <div class="archive-rule-banner">
+          <Archive :size="16" aria-hidden="true" />
+          <span>
+            Setiap kode aset yang pernah dipakai lalu pindah kategori, berubah prefix, atau dihapus dikunci permanen di sini agar
+            <strong>tidak pernah terpakai ulang</strong> dan tetap memiliki riwayat arsip.
+          </span>
+        </div>
+        <div v-if="loading" class="loading-row">Memuat arsip kode aset...</div>
+        <div v-else-if="!pagedArchives.length" class="empty-state compact">
+          <Archive :size="28" aria-hidden="true" />
+          <strong>Belum ada kode yang masuk arsip.</strong>
+          <span>Kode otomatis masuk arsip ketika unit aset dipindah kategori atau dihapus.</span>
+        </div>
+        <table v-else>
+          <thead>
+            <tr>
+              <th>Kode Arsip (Terkunci)</th>
+              <th>Nama Aset</th>
+              <th>Alasan Arsip</th>
+              <th>Kode Baru / Tujuan</th>
+              <th>Waktu Arsip &amp; Keterangan</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="arch in pagedArchives" :key="arch.id">
+              <td>
+                <span class="asset-code-pill archived">{{ arch.code }}</span>
+              </td>
+              <td>
+                <strong>{{ arch.asset_name }}</strong>
+                <div class="table-sub">Kategori asal: {{ arch.prefix }} · {{ arch.category_name || '-' }}</div>
+              </td>
+              <td>
+                <span class="tag-pill">{{ assetArchiveReasonLabel(arch.reason) }}</span>
+              </td>
+              <td>
+                <span v-if="arch.current_code || arch.new_code" class="asset-code-pill">{{ arch.current_code || arch.new_code }}</span>
+                <span v-else class="table-sub">Dihapus permanen</span>
+              </td>
+              <td>
+                <div>{{ formatDate(arch.archived_at) }}</div>
+                <div class="table-sub">{{ arch.notes || '-' }}</div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- TAB 3: COMPACT REKAP ASET KELUAR -->
       <div v-else class="table-wrap">
         <div v-if="loading" class="loading-row">Memuat rekap aset keluar...</div>
         <div v-else-if="!pagedExitedAssets.length" class="empty-state compact">

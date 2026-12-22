@@ -81,14 +81,14 @@ interface ReceiptLineDraft {
 const form = reactive({
   procurementId: '',
   receivedDate: todayIso(),
-  vendorType: 'supplier' as 'supplier' | 'online_shop',
+  vendorType: '' as '' | 'supplier' | 'online_shop',
   supplierId: '',
   deliveryNoteNumber: '',
   invoiceNumber: '',
   receiverName: '',
   reason: '',
-  fundingSource: 'company' as 'company' | 'advanced',
-  paymentMethod: 'transfer' as 'cash' | 'transfer',
+  fundingSource: '' as '' | 'company' | 'advanced',
+  paymentMethod: '' as '' | 'cash' | 'transfer',
   funderId: '',
   notes: '',
   items: [] as ReceiptLineDraft[],
@@ -146,10 +146,10 @@ const locationOptions = computed(() =>
 )
 
 const filteredDirectSuppliers = computed(() => {
-  const byType = assetSuppliers.value.filter(
+  if (!form.vendorType) return assetSuppliers.value.filter((s) => s.active)
+  return assetSuppliers.value.filter(
     (s) => s.active && (s.vendor_type || 'supplier') === form.vendorType,
   )
-  return byType.length ? byType : assetSuppliers.value.filter((s) => s.active)
 })
 
 const supplierSelectOptions = computed(() =>
@@ -157,7 +157,7 @@ const supplierSelectOptions = computed(() =>
     value: s.id,
     label: s.name,
     sublabel: s.contact_name || s.address || undefined,
-    badge: s.code,
+    badge: !form.vendorType ? (s.vendor_type === 'online_shop' ? 'Toko Online' : 'Supplier') : s.code,
   })),
 )
 
@@ -167,9 +167,8 @@ const funderOptions = computed(() =>
 
 watch(() => form.vendorType, () => {
   if (receiptMode.value !== 'direct') return
-  const list = filteredDirectSuppliers.value
-  if (!list.some((s) => s.id === form.supplierId)) {
-    form.supplierId = list[0]?.id || ''
+  if (!filteredDirectSuppliers.value.some((s) => s.id === form.supplierId)) {
+    form.supplierId = ''
   }
 })
 
@@ -294,17 +293,16 @@ onMounted(() => void load(true))
 onActivated(() => void load(false))
 
 function addDirectLine() {
-  const defaultItem = itemNames.value.find((i) => i.active)
   form.items.push({
     procurementItemId: null,
-    categoryId: defaultItem?.category_id || categories.value.find((c) => c.active)?.id || categories.value[0]?.id || '',
-    name: defaultItem?.name || '',
+    categoryId: '',
+    name: '',
     brandType: '',
     quantity: 1,
     maxRemaining: null,
     unitPrice: 0,
-    pic: pics.value.find((p) => p.active)?.name || '',
-    location: locations.value.find((l) => l.active)?.name || '',
+    pic: '',
+    location: '',
     notes: '',
   })
 }
@@ -313,22 +311,20 @@ function openCreateModal(mode: 'procurement' | 'direct', preselectProcId?: strin
   receiptMode.value = mode
   form.receivedDate = todayIso()
   form.procurementId = ''
-  form.vendorType = 'supplier'
-  const firstSup = assetSuppliers.value.find((s) => s.active && (s.vendor_type || 'supplier') === 'supplier') || assetSuppliers.value[0]
-  form.supplierId = firstSup?.id || ''
+  form.vendorType = ''
+  form.supplierId = ''
   form.deliveryNoteNumber = ''
   form.invoiceNumber = ''
-  form.receiverName = pics.value.find((p) => p.active)?.name || 'Petugas Aset'
+  form.receiverName = ''
   form.reason = ''
-  form.fundingSource = 'company'
-  form.paymentMethod = 'transfer'
-  form.funderId = master.funders[0]?.id || ''
+  form.fundingSource = ''
+  form.paymentMethod = ''
+  form.funderId = ''
   form.notes = ''
   form.items = []
 
   if (mode === 'procurement') {
-    const pid = preselectProcId || openProcurements.value[0]?.id || ''
-    form.procurementId = pid
+    form.procurementId = preselectProcId || ''
   } else {
     addDirectLine()
   }
@@ -339,11 +335,11 @@ function switchModalMode(mode: 'procurement' | 'direct') {
   receiptMode.value = mode
   form.items = []
   if (mode === 'procurement') {
-    form.procurementId = openProcurements.value[0]?.id || ''
+    form.procurementId = ''
   } else {
     form.procurementId = ''
-    const firstSup = filteredDirectSuppliers.value[0]
-    form.supplierId = firstSup?.id || ''
+    form.vendorType = ''
+    form.supplierId = ''
     addDirectLine()
   }
 }
@@ -353,9 +349,17 @@ async function submit() {
     toast.error('Pilih dokumen pengadaan aset terlebih dahulu.')
     return
   }
+  if (receiptMode.value === 'direct' && !form.vendorType) {
+    toast.error('Pilih Jenis Vendor terlebih dahulu.')
+    return
+  }
   const chosenSup = receiptMode.value === 'direct' ? assetSuppliers.value.find((s) => s.id === form.supplierId) : null
   if (receiptMode.value === 'direct' && !chosenSup) {
     toast.error('Pilih Supplier / Toko Online terlebih dahulu (tambah di Pengaturan Aset jika belum ada).')
+    return
+  }
+  if (receiptMode.value === 'direct' && (!form.fundingSource || !form.paymentMethod)) {
+    toast.error('Pilih Sumber Dana dan Metode Pembayaran terlebih dahulu.')
     return
   }
   if (!form.items.length || form.items.some((it) => !it.categoryId || !it.name.trim() || !it.pic || !it.location)) {
@@ -379,8 +383,8 @@ async function submit() {
       invoiceNumber: form.invoiceNumber.trim() || null,
       receiverName: form.receiverName.trim(),
       reason: form.reason.trim() || null,
-      fundingSource: form.fundingSource,
-      paymentMethod: form.paymentMethod,
+      fundingSource: form.fundingSource || 'company',
+      paymentMethod: form.paymentMethod || 'transfer',
       funderId: chosenFunder?.id || null,
       funderName: chosenFunder?.name || null,
       paidNow: false,
@@ -655,11 +659,14 @@ async function removeReceipt(row: AssetReceiptRecord) {
                   { value: 'supplier', label: 'Supplier Resmi Aset' },
                   { value: 'online_shop', label: 'Toko Online Aset' },
                 ]"
+                placeholder="Pilih jenis vendor..."
+                searchable
+                required
               />
             </div>
             <div class="field">
               <div class="field-label-row">
-                <span>{{ form.vendorType === 'online_shop' ? 'Nama Toko Online *' : 'Nama Supplier *' }}</span>
+                <span>{{ form.vendorType === 'online_shop' ? 'Nama Toko Online *' : form.vendorType === 'supplier' ? 'Nama Supplier *' : 'Nama Supplier / Toko *' }}</span>
                 <button
                   type="button"
                   class="inline-link-btn"
@@ -671,7 +678,7 @@ async function removeReceipt(row: AssetReceiptRecord) {
               <ModernSelect
                 v-model="form.supplierId"
                 :options="supplierSelectOptions"
-                :placeholder="form.vendorType === 'online_shop' ? 'Pilih toko online...' : 'Pilih supplier resmi...'"
+                :placeholder="form.vendorType === 'online_shop' ? 'Pilih toko online...' : 'Pilih supplier / toko...'"
                 searchable
                 required
               />
@@ -680,23 +687,29 @@ async function removeReceipt(row: AssetReceiptRecord) {
 
           <div class="form-grid-3">
             <div class="field">
-              <span>Sumber Dana</span>
+              <span>Sumber Dana *</span>
               <ModernSelect
                 v-model="form.fundingSource"
                 :options="[
                   { value: 'company', label: 'Dana Perusahaan' },
                   { value: 'advanced', label: 'Talangan (Reimbursement)' },
                 ]"
+                placeholder="Pilih sumber dana..."
+                searchable
+                required
               />
             </div>
             <div class="field">
-              <span>Metode Pembayaran</span>
+              <span>Metode Pembayaran *</span>
               <ModernSelect
                 v-model="form.paymentMethod"
                 :options="[
                   { value: 'transfer', label: 'Transfer Bank' },
                   { value: 'cash', label: 'Tunai / Kas' },
                 ]"
+                placeholder="Pilih metode pembayaran..."
+                searchable
+                required
               />
             </div>
             <label class="field">
@@ -743,7 +756,7 @@ async function removeReceipt(row: AssetReceiptRecord) {
               </div>
               <div class="field">
                 <span>Kategori *</span>
-                <ModernSelect v-model="it.categoryId" :options="categoryOptions" :disabled="receiptMode === 'procurement'" searchable required />
+                <ModernSelect v-model="it.categoryId" :options="categoryOptions" :disabled="receiptMode === 'procurement'" placeholder="Pilih kategori..." searchable required />
               </div>
               <label class="field">
                 <span>Merk / Tipe (HURUF KAPITAL)</span>
@@ -769,11 +782,11 @@ async function removeReceipt(row: AssetReceiptRecord) {
               </label>
               <div class="field">
                 <span>PIC Unit *</span>
-                <ModernSelect v-model="it.pic" :options="picOptions" searchable required />
+                <ModernSelect v-model="it.pic" :options="picOptions" placeholder="Pilih PIC..." searchable required />
               </div>
               <div class="field">
                 <span>Lokasi Penempatan *</span>
-                <ModernSelect v-model="it.location" :options="locationOptions" searchable required />
+                <ModernSelect v-model="it.location" :options="locationOptions" placeholder="Pilih lokasi..." searchable required />
               </div>
             </div>
             <div class="workflow-line-foot">

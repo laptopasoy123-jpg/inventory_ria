@@ -174,7 +174,7 @@ onActivated(() => void load(false))
       <button type="button" class="quick-chip" @click="router.push({ name: 'assets-payments' })">
         <ReceiptText :size="16" aria-hidden="true" /> History Pembayaran
       </button>
-      <button type="button" class="quick-chip" @click="router.push({ name: 'assets-settings', query: { tab: 'archives' } })">
+      <button type="button" class="quick-chip" @click="router.push({ name: 'assets', query: { tab: 'archives' } })">
         <Archive :size="16" aria-hidden="true" /> Arsip Kode ({{ summary.stats.archivedCodesCount || 0 }})
       </button>
       <button type="button" class="quick-chip" @click="router.push({ name: 'assets-out', query: { action: 'exit' } })">

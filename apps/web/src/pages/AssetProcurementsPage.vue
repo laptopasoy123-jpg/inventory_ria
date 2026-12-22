@@ -71,12 +71,12 @@ const form = reactive({
   expectedDate: '',
   prNumber: '',
   poNumber: '',
-  vendorType: 'supplier' as 'supplier' | 'online_shop',
+  vendorType: '' as '' | 'supplier' | 'online_shop',
   supplierId: '',
   departmentName: '',
   reason: '',
-  fundingSource: 'company' as 'company' | 'advanced',
-  paymentMethod: 'transfer' as 'cash' | 'transfer',
+  fundingSource: '' as '' | 'company' | 'advanced',
+  paymentMethod: '' as '' | 'cash' | 'transfer',
   funderId: '',
   notes: '',
   items: [] as Array<{
@@ -124,34 +124,29 @@ const itemNameOptions = computed(() => {
   return list
 })
 
-const picOptions = computed(() => [
-  { value: '', label: 'Tentukan saat masuk' },
-  ...pics.value.filter((p) => p.active).map((p) => ({ value: p.name, label: p.name })),
-])
+const picOptions = computed(() =>
+  pics.value.filter((p) => p.active).map((p) => ({ value: p.name, label: p.name })),
+)
 
-const locationOptions = computed(() => [
-  { value: '', label: 'Tentukan saat masuk' },
-  ...locations.value.filter((l) => l.active).map((l) => ({ value: l.name, label: l.name })),
-])
+const locationOptions = computed(() =>
+  locations.value.filter((l) => l.active).map((l) => ({ value: l.name, label: l.name })),
+)
 
 const departmentOptions = computed(() => {
-  const opts = [
-    { value: '', label: 'Umum / Semua Departemen', sublabel: undefined as string | undefined },
-    ...departments.value
-      .filter((d) => d.active)
-      .map((d) => ({ value: d.name, label: d.name, sublabel: d.code })),
-  ]
+  const opts = departments.value
+    .filter((d) => d.active)
+    .map((d) => ({ value: d.name, label: d.name, sublabel: d.code }))
   if (form.departmentName && !opts.some((o) => o.value === form.departmentName)) {
-    opts.push({ value: form.departmentName, label: form.departmentName, sublabel: undefined })
+    opts.push({ value: form.departmentName, label: form.departmentName, sublabel: '' })
   }
   return opts
 })
 
 const filteredModalSuppliers = computed(() => {
-  const byType = assetSuppliers.value.filter(
+  if (!form.vendorType) return assetSuppliers.value.filter((s) => s.active)
+  return assetSuppliers.value.filter(
     (s) => s.active && (s.vendor_type || 'supplier') === form.vendorType,
   )
-  return byType.length ? byType : assetSuppliers.value.filter((s) => s.active)
 })
 
 const supplierSelectOptions = computed(() =>
@@ -159,7 +154,7 @@ const supplierSelectOptions = computed(() =>
     value: s.id,
     label: s.name,
     sublabel: s.contact_name || s.address || undefined,
-    badge: s.code,
+    badge: !form.vendorType ? (s.vendor_type === 'online_shop' ? 'Toko Online' : 'Supplier') : s.code,
   })),
 )
 
@@ -182,9 +177,8 @@ const fundingFilterOptions = [
 ]
 
 watch(() => form.vendorType, () => {
-  const list = filteredModalSuppliers.value
-  if (!list.some((s) => s.id === form.supplierId)) {
-    form.supplierId = list[0]?.id || ''
+  if (!filteredModalSuppliers.value.some((s) => s.id === form.supplierId)) {
+    form.supplierId = ''
   }
 })
 
@@ -279,15 +273,14 @@ onMounted(() => void load(true))
 onActivated(() => void load(false))
 
 function addItemLine() {
-  const defaultItem = itemNames.value.find((i) => i.active)
   form.items.push({
-    categoryId: defaultItem?.category_id || categories.value.find((c) => c.active)?.id || categories.value[0]?.id || '',
-    name: defaultItem?.name || '',
+    categoryId: '',
+    name: '',
     brandType: '',
     orderedQuantity: 1,
     unitPrice: 0,
-    pic: pics.value.find((p) => p.active)?.name || '',
-    location: locations.value.find((l) => l.active)?.name || '',
+    pic: '',
+    location: '',
     notes: '',
   })
 }
@@ -303,14 +296,13 @@ function openCreate() {
   form.expectedDate = ''
   form.prNumber = ''
   form.poNumber = ''
-  form.vendorType = 'supplier'
-  const firstSup = assetSuppliers.value.find((s) => s.active && (s.vendor_type || 'supplier') === 'supplier') || assetSuppliers.value[0]
-  form.supplierId = firstSup?.id || ''
+  form.vendorType = ''
+  form.supplierId = ''
   form.departmentName = ''
   form.reason = ''
-  form.fundingSource = 'company'
-  form.paymentMethod = 'transfer'
-  form.funderId = master.funders[0]?.id || ''
+  form.fundingSource = ''
+  form.paymentMethod = ''
+  form.funderId = ''
   form.notes = ''
   form.items = []
   addItemLine()
@@ -349,13 +341,25 @@ function openEdit(row: AssetProcurement) {
 }
 
 async function submit() {
+  if (!form.vendorType) {
+    toast.error('Pilih Jenis Vendor terlebih dahulu.')
+    return
+  }
   const chosenSup = assetSuppliers.value.find((s) => s.id === form.supplierId)
   if (!chosenSup) {
     toast.error('Pilih Supplier / Toko Online terlebih dahulu (tambah di Pengaturan Aset jika belum ada).')
     return
   }
+  if (!form.fundingSource) {
+    toast.error('Pilih Sumber Dana terlebih dahulu.')
+    return
+  }
+  if (!form.paymentMethod) {
+    toast.error('Pilih Metode Pembayaran terlebih dahulu.')
+    return
+  }
   if (!form.items.length || form.items.some((it) => !it.categoryId || !it.name.trim())) {
-    toast.error('Lengkapi kategori dan nama barang pada setiap baris item.')
+    toast.error('Lengkapi nama barang dan kategori pada setiap baris item.')
     return
   }
   const chosenFunder = form.fundingSource === 'advanced' ? master.funders.find((f) => f.id === form.funderId) : null
@@ -675,11 +679,14 @@ async function removeRow(row: AssetProcurement) {
                 { value: 'supplier', label: 'Supplier Resmi Aset' },
                 { value: 'online_shop', label: 'Toko Online Aset' },
               ]"
+              placeholder="Pilih jenis vendor..."
+              searchable
+              required
             />
           </div>
           <div class="field">
             <div class="field-label-row">
-              <span>{{ form.vendorType === 'online_shop' ? 'Nama Toko Online *' : 'Nama Supplier *' }}</span>
+              <span>{{ form.vendorType === 'online_shop' ? 'Nama Toko Online *' : form.vendorType === 'supplier' ? 'Nama Supplier *' : 'Nama Supplier / Toko *' }}</span>
               <button
                 type="button"
                 class="inline-link-btn"
@@ -691,7 +698,7 @@ async function removeRow(row: AssetProcurement) {
             <ModernSelect
               v-model="form.supplierId"
               :options="supplierSelectOptions"
-              :placeholder="form.vendorType === 'online_shop' ? 'Pilih toko online...' : 'Pilih supplier resmi...'"
+              :placeholder="form.vendorType === 'online_shop' ? 'Pilih toko online...' : 'Pilih supplier / toko...'"
               searchable
               required
             />
@@ -707,16 +714,22 @@ async function removeRow(row: AssetProcurement) {
                 { value: 'company', label: 'Dana Perusahaan' },
                 { value: 'advanced', label: 'Talangan (Reimbursement)' },
               ]"
+              placeholder="Pilih sumber dana..."
+              searchable
+              required
             />
           </div>
           <div class="field">
-            <span>Metode Pembayaran</span>
+            <span>Metode Pembayaran *</span>
             <ModernSelect
               v-model="form.paymentMethod"
               :options="[
                 { value: 'transfer', label: 'Transfer Bank' },
                 { value: 'cash', label: 'Tunai / Kas' },
               ]"
+              placeholder="Pilih metode pembayaran..."
+              searchable
+              required
             />
           </div>
           <div class="field">
@@ -730,7 +743,7 @@ async function removeRow(row: AssetProcurement) {
                 <Settings2 :size="12" aria-hidden="true" /> Atur Departemen
               </button>
             </div>
-            <ModernSelect v-model="form.departmentName" :options="departmentOptions" searchable />
+            <ModernSelect v-model="form.departmentName" :options="departmentOptions" placeholder="Pilih departemen..." searchable />
           </div>
         </div>
 
@@ -780,7 +793,7 @@ async function removeRow(row: AssetProcurement) {
               </div>
               <div class="field">
                 <span>Kategori Aset *</span>
-                <ModernSelect v-model="it.categoryId" :options="categoryOptions" searchable required />
+                <ModernSelect v-model="it.categoryId" :options="categoryOptions" placeholder="Pilih kategori..." searchable required />
               </div>
               <label class="field">
                 <span>Merk / Tipe (HURUF KAPITAL)</span>
@@ -806,11 +819,11 @@ async function removeRow(row: AssetProcurement) {
               </label>
               <div class="field">
                 <span>Rencana PIC</span>
-                <ModernSelect v-model="it.pic" :options="picOptions" searchable />
+                <ModernSelect v-model="it.pic" :options="picOptions" placeholder="Pilih PIC..." searchable />
               </div>
               <div class="field">
                 <span>Rencana Lokasi</span>
-                <ModernSelect v-model="it.location" :options="locationOptions" searchable />
+                <ModernSelect v-model="it.location" :options="locationOptions" placeholder="Pilih lokasi..." searchable />
               </div>
             </div>
             <div class="workflow-line-foot">

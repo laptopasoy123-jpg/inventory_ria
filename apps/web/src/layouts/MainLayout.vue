@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  AlertTriangle, ArrowRightLeft, ArrowUpRight, Bell, Boxes, ClipboardCheck,
+  AlertTriangle, ArrowRightLeft, ArrowUpRight, Bell, Boxes, ChevronDown, ClipboardCheck,
   FileBarChart, FolderKanban, Landmark, LayoutDashboard, LogOut, Menu, PackageCheck,
   PackageMinus, PackagePlus, ReceiptText, RefreshCw, Search, Settings2, ShieldCheck,
   ShoppingBag, UserCheck, UsersRound, X,
@@ -36,82 +36,173 @@ const recentMovements = ref<Array<{
   item_variants?: { size: string; items?: { code?: string; name: string; unit: string } | null } | null
 }>>([])
 
-const inventoryNavGroups = [
+interface NavChildItem {
+  name: string
+  label: string
+  icon?: unknown
+}
+
+interface NavTreeNode {
+  key: string
+  label: string
+  icon: unknown
+  to?: string
+  children?: NavChildItem[]
+}
+
+interface NavSectionGroup {
+  section: string
+  nodes: NavTreeNode[]
+}
+
+const inventoryNavGroups: NavSectionGroup[] = [
   {
     section: 'Ringkasan',
-    items: [
-      { name: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    nodes: [
+      { key: 'inv-dash', label: 'Dashboard', icon: LayoutDashboard, to: 'dashboard' },
     ],
   },
   {
-    section: 'Stok & Audit',
-    items: [
-      { name: 'inventory', label: 'Stok Inventaris', icon: Boxes },
-      { name: 'stocktakes', label: 'Stok Opname (+/-)', icon: ClipboardCheck },
-    ],
-  },
-  {
-    section: 'Pengadaan & Arus APD',
-    items: [
-      { name: 'procurements', label: 'Pengadaan Barang', icon: ShoppingBag },
-      { name: 'receipts', label: 'Barang Masuk', icon: PackagePlus },
-      { name: 'issuances', label: 'Barang Keluar', icon: PackageMinus },
-      { name: 'returns', label: 'Pengembalian APD', icon: PackageCheck },
-      { name: 'employees', label: 'Karyawan & APD', icon: UsersRound },
-    ],
-  },
-  {
-    section: 'Keuangan & Laporan',
-    items: [
-      { name: 'payments', label: 'History Pembayaran', icon: ReceiptText },
-      { name: 'reports', label: 'Laporan', icon: FileBarChart },
+    section: 'Operasional',
+    nodes: [
+      {
+        key: 'inv-stok',
+        label: 'Inventory & Audit',
+        icon: Boxes,
+        children: [
+          { name: 'inventory', label: 'Stok Inventaris' },
+          { name: 'stocktakes', label: 'Stok Opname (+/-)' },
+        ],
+      },
+      {
+        key: 'inv-arus',
+        label: 'Pengadaan & Arus APD',
+        icon: ShoppingBag,
+        children: [
+          { name: 'procurements', label: 'Pengadaan Barang' },
+          { name: 'receipts', label: 'Barang Masuk' },
+          { name: 'issuances', label: 'Barang Keluar' },
+          { name: 'returns', label: 'Pengembalian APD' },
+          { name: 'employees', label: 'Karyawan & APD' },
+        ],
+      },
+      {
+        key: 'inv-keuangan',
+        label: 'Keuangan & Laporan',
+        icon: ReceiptText,
+        children: [
+          { name: 'payments', label: 'History Pembayaran' },
+          { name: 'reports', label: 'Laporan' },
+        ],
+      },
     ],
   },
   {
     section: 'Konfigurasi',
-    items: [
-      { name: 'master', label: 'Master & Pengaturan', icon: Settings2 },
-      { name: 'users-approval', label: 'Persetujuan User', icon: UserCheck },
+    nodes: [
+      {
+        key: 'inv-config',
+        label: 'Pengaturan',
+        icon: Settings2,
+        children: [
+          { name: 'master', label: 'Master & Pengaturan' },
+          { name: 'users-approval', label: 'Persetujuan User' },
+        ],
+      },
     ],
   },
 ]
 
-const assetNavGroups = [
+const assetNavGroups: NavSectionGroup[] = [
   {
     section: 'Ringkasan',
-    items: [
-      { name: 'assets-dashboard', label: 'Dashboard Aset', icon: LayoutDashboard },
+    nodes: [
+      { key: 'ast-dash', label: 'Dashboard Aset', icon: LayoutDashboard, to: 'assets-dashboard' },
     ],
   },
   {
-    section: 'Stok & Audit',
-    items: [
-      { name: 'assets', label: 'Daftar Aset', icon: FolderKanban },
-      { name: 'assets-stocktakes', label: 'Stok Opname Aset', icon: ClipboardCheck },
-    ],
-  },
-  {
-    section: 'Pengadaan & Arus Aset',
-    items: [
-      { name: 'assets-procurements', label: 'Pengadaan Aset', icon: ShoppingBag },
-      { name: 'assets-receipts', label: 'Barang Masuk Aset', icon: PackagePlus },
-      { name: 'assets-out', label: 'Aset Keluar', icon: LogOut },
-    ],
-  },
-  {
-    section: 'Keuangan',
-    items: [
-      { name: 'assets-payments', label: 'History Pembayaran', icon: ReceiptText },
+    section: 'Operasional',
+    nodes: [
+      {
+        key: 'ast-unit',
+        label: 'Aset & Stok Opname',
+        icon: FolderKanban,
+        children: [
+          { name: 'assets', label: 'Daftar Aset & Arsip' },
+          { name: 'assets-stocktakes', label: 'Stok Opname Aset' },
+        ],
+      },
+      {
+        key: 'ast-arus',
+        label: 'Pengadaan & Arus Aset',
+        icon: ShoppingBag,
+        children: [
+          { name: 'assets-procurements', label: 'Pengadaan Aset' },
+          { name: 'assets-receipts', label: 'Barang Masuk Aset' },
+          { name: 'assets-out', label: 'Aset Keluar' },
+        ],
+      },
+      {
+        key: 'ast-keuangan',
+        label: 'Keuangan',
+        icon: ReceiptText,
+        children: [
+          { name: 'assets-payments', label: 'History Pembayaran' },
+        ],
+      },
     ],
   },
   {
     section: 'Konfigurasi',
-    items: [
-      { name: 'assets-settings', label: 'Pengaturan & Master Aset', icon: Settings2 },
-      { name: 'users-approval', label: 'Persetujuan User', icon: UserCheck },
+    nodes: [
+      {
+        key: 'ast-config',
+        label: 'Pengaturan',
+        icon: Settings2,
+        children: [
+          { name: 'assets-settings', label: 'Master & Pengaturan Aset' },
+          { name: 'users-approval', label: 'Persetujuan User' },
+        ],
+      },
     ],
   },
 ]
+
+const openNavGroups = ref<Record<string, boolean>>({
+  'inv-stok': true,
+  'inv-arus': true,
+  'inv-keuangan': true,
+  'inv-config': true,
+  'ast-unit': true,
+  'ast-arus': true,
+  'ast-keuangan': true,
+  'ast-config': true,
+})
+
+function toggleNavGroup(key: string) {
+  openNavGroups.value[key] = !openNavGroups.value[key]
+}
+
+function isNodeActive(node: NavTreeNode): boolean {
+  const cur = String(route.name || '')
+  if (node.to) return cur === node.to
+  return Boolean(node.children?.some((c) => c.name === cur))
+}
+
+watch(
+  () => route.name,
+  (rName) => {
+    const cur = String(rName || '')
+    for (const grp of [...inventoryNavGroups, ...assetNavGroups]) {
+      for (const node of grp.nodes) {
+        if (node.children?.some((c) => c.name === cur)) {
+          openNavGroups.value[node.key] = true
+        }
+      }
+    }
+  },
+  { immediate: true },
+)
 
 const activeModule = computed<'inventory' | 'asset'>(() =>
   route.meta.module === 'asset' || String(route.name || '').startsWith('assets') ? 'asset' : 'inventory',
@@ -195,7 +286,13 @@ function prefetchNav(name: string) {
   }
 }
 
-const allNav = [...inventoryNavGroups, ...assetNavGroups].flatMap((g) => g.items.map((item) => ({ ...item, section: g.section })))
+const allNav = [...inventoryNavGroups, ...assetNavGroups].flatMap((g) =>
+  g.nodes.flatMap((node) =>
+    node.to
+      ? [{ name: node.to, label: node.label, section: g.section }]
+      : (node.children || []).map((c) => ({ name: c.name, label: c.label, section: node.label })),
+  ),
+)
 const activeNav = computed(() => allNav.find((item) => item.name === route.name))
 const pageTitle = computed(() => activeNav.value?.label || 'Inventaris APD')
 const pageSection = computed(() => activeNav.value?.section || 'Operasional')
@@ -370,27 +467,66 @@ onUnmounted(() => {
         </RouterLink>
       </div>
 
-      <nav class="nav-plots">
+      <nav class="nav-plots" aria-label="Navigasi Utama">
         <div v-for="group in navGroups" :key="group.section" class="nav-plot">
           <p class="nav-section">{{ group.section }}</p>
           <div class="nav-list">
-            <RouterLink
-              v-for="item in group.items"
-              :key="item.name"
-              :to="{ name: item.name }"
-              @mouseenter="prefetchNav(item.name)"
-              @focus="prefetchNav(item.name)"
-              @click="sidebarOpen = false"
-            >
-              <component :is="item.icon" :size="17" />
-              <span>{{ item.label }}</span>
-              <span
-                v-if="item.name === 'users-approval' && auth.pendingUsersCount > 0"
-                class="nav-pending-badge"
+            <template v-for="node in group.nodes" :key="node.key">
+              <!-- Direct single link -->
+              <RouterLink
+                v-if="node.to"
+                :to="{ name: node.to }"
+                class="nav-tree-parent"
+                @mouseenter="prefetchNav(node.to)"
+                @focus="prefetchNav(node.to)"
+                @click="sidebarOpen = false"
               >
-                {{ auth.pendingUsersCount }}
-              </span>
-            </RouterLink>
+                <component :is="node.icon" :size="17" aria-hidden="true" />
+                <span>{{ node.label }}</span>
+              </RouterLink>
+
+              <!-- Collapsible Tree Group with L-shaped Sub-Menu Connector -->
+              <div v-else class="nav-tree-group" :class="{ expanded: openNavGroups[node.key], 'has-active': isNodeActive(node) }">
+                <button
+                  type="button"
+                  class="nav-tree-trigger"
+                  :class="{ active: isNodeActive(node) }"
+                  :aria-expanded="Boolean(openNavGroups[node.key])"
+                  @click="toggleNavGroup(node.key)"
+                >
+                  <component :is="node.icon" :size="17" aria-hidden="true" />
+                  <span class="nav-tree-label">{{ node.label }}</span>
+                  <span
+                    v-if="node.children?.some((c) => c.name === 'users-approval') && auth.pendingUsersCount > 0 && !openNavGroups[node.key]"
+                    class="nav-pending-badge"
+                  >
+                    {{ auth.pendingUsersCount }}
+                  </span>
+                  <ChevronDown :size="15" class="nav-tree-chevron" :class="{ rotated: openNavGroups[node.key] }" aria-hidden="true" />
+                </button>
+
+                <div v-show="openNavGroups[node.key]" class="nav-sub-tree">
+                  <RouterLink
+                    v-for="(child, cIdx) in node.children"
+                    :key="child.name"
+                    :to="{ name: child.name }"
+                    class="nav-sub-link"
+                    :class="{ 'is-last': cIdx === (node.children?.length || 1) - 1 }"
+                    @mouseenter="prefetchNav(child.name)"
+                    @focus="prefetchNav(child.name)"
+                    @click="sidebarOpen = false"
+                  >
+                    <span class="nav-sub-text">{{ child.label }}</span>
+                    <span
+                      v-if="child.name === 'users-approval' && auth.pendingUsersCount > 0"
+                      class="nav-pending-badge"
+                    >
+                      {{ auth.pendingUsersCount }}
+                    </span>
+                  </RouterLink>
+                </div>
+              </div>
+            </template>
           </div>
         </div>
       </nav>

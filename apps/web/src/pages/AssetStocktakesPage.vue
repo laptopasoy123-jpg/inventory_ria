@@ -111,9 +111,8 @@ const moveTargetLocationOptions = computed(() =>
 
 function selectAuditResult(line: AuditDraftLine, result: AssetAuditResult) {
   line.checkResult = result
-  if (result === 'moved' && !line.actualLocation) {
-    const alt = locations.value.find((l) => l.active && l.name !== line.expectedLocation)
-    line.actualLocation = alt?.name || locations.value.find((l) => l.active)?.name || ''
+  if (result !== 'moved') {
+    line.actualLocation = ''
   }
 }
 

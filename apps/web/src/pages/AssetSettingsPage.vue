@@ -3,7 +3,6 @@ import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   AlertTriangle,
-  Archive,
   Building2,
   Edit3,
   MapPin,
@@ -22,9 +21,8 @@ import BaseModal from '@/components/BaseModal.vue'
 import ModernSelect from '@/components/ModernSelect.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import { useToast } from '@/composables/useToast'
-import { api, formatDate, getApiCacheVersion, invalidateApiCache } from '@/lib/api'
+import { api, getApiCacheVersion, invalidateApiCache } from '@/lib/api'
 import {
-  assetArchiveReasonLabel,
   type AssetCategory,
   type AssetCodeArchive,
   type AssetDepartment,
@@ -43,7 +41,6 @@ type SettingsTab =
   | 'departments'
   | 'suppliers'
   | 'online_shops'
-  | 'archives'
 
 const route = useRoute()
 const toast = useToast()
@@ -100,13 +97,12 @@ const tabs: Array<{ key: SettingsTab; label: string; icon: unknown }> = [
   { key: 'departments', label: 'Departemen', icon: Building2 },
   { key: 'suppliers', label: 'Supplier Resmi', icon: Truck },
   { key: 'online_shops', label: 'Toko Online', icon: ShoppingBag },
-  { key: 'archives', label: 'Arsip Kode', icon: Archive },
 ]
 
 watch(
   () => route.query.tab,
   (t) => {
-    const valid: SettingsTab[] = ['categories', 'item_names', 'locations', 'pics', 'departments', 'suppliers', 'online_shops', 'archives']
+    const valid: SettingsTab[] = ['categories', 'item_names', 'locations', 'pics', 'departments', 'suppliers', 'online_shops']
     if (typeof t === 'string' && valid.includes(t as SettingsTab)) {
       activeTab.value = t as SettingsTab
     }
@@ -184,17 +180,6 @@ const filteredOnlineShops = computed(() => {
     (s) => !q || s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q) || (s.address || '').toLowerCase().includes(q),
   )
 })
-const filteredArchives = computed(() => {
-  const q = search.value.trim().toLowerCase()
-  return codeArchives.value.filter(
-    (a) =>
-      !q ||
-      a.code.toLowerCase().includes(q) ||
-      a.asset_name.toLowerCase().includes(q) ||
-      (a.new_code || '').toLowerCase().includes(q) ||
-      (a.notes || '').toLowerCase().includes(q),
-  )
-})
 
 const activeCount = computed(() => {
   if (activeTab.value === 'item_names') return filteredItemNames.value.length
@@ -203,7 +188,6 @@ const activeCount = computed(() => {
   if (activeTab.value === 'departments') return filteredDepartments.value.length
   if (activeTab.value === 'suppliers') return filteredSuppliers.value.length
   if (activeTab.value === 'online_shops') return filteredOnlineShops.value.length
-  if (activeTab.value === 'archives') return filteredArchives.value.length
   return filteredCategories.value.length
 })
 
@@ -214,8 +198,7 @@ function tabCount(key: SettingsTab): number {
   if (key === 'pics') return pics.value.length
   if (key === 'departments') return departments.value.length
   if (key === 'suppliers') return officialSuppliers.value.length
-  if (key === 'online_shops') return onlineShops.value.length
-  return codeArchives.value.length
+  return onlineShops.value.length
 }
 
 const paginate = <T>(list: T[]) => {
@@ -237,7 +220,6 @@ function countArchivesByCategory(catId: string) {
 }
 
 function openCreate() {
-  if (activeTab.value === 'archives') return
   editingId.value = null
   form.name = ''
   form.code = ''
@@ -285,7 +267,6 @@ const modalTitle = computed(() => {
     departments: 'Departemen Aset',
     suppliers: 'Supplier Resmi Aset',
     online_shops: 'Toko Online Aset',
-    archives: 'Arsip Kode',
   }
   return `${act} ${map[activeTab.value]}`
 })
@@ -387,14 +368,14 @@ async function removeRow(row: { id: string; name: string; prefix?: string }) {
   <div>
     <section class="page-intro">
       <div>
-        <h2>Pengaturan &amp; Master Aset</h2>
-        <p>Kelola Kategori, Nama Barang, Lokasi, PIC, Departemen, Supplier Resmi, Toko Online, dan Arsip Kode Terpakai khusus modul Aset.</p>
+        <h2>Master &amp; Pengaturan Aset</h2>
+        <p>Kelola Kategori, Nama Barang, Lokasi, PIC, Departemen, Supplier Resmi, dan Toko Online khusus modul Aset.</p>
       </div>
       <div class="intro-actions">
         <button type="button" class="secondary-button square" aria-label="Muat ulang pengaturan aset" @click="load(true)">
           <RefreshCw :size="16" :class="{ spinning: loading }" aria-hidden="true" />
         </button>
-        <button v-if="activeTab !== 'archives'" type="button" class="primary-button" @click="openCreate">
+        <button type="button" class="primary-button" @click="openCreate">
           <Plus :size="16" aria-hidden="true" /> Tambah {{ tabs.find((t) => t.key === activeTab)?.label }}
         </button>
       </div>
@@ -684,7 +665,7 @@ async function removeRow(row: { id: string; name: string; prefix?: string }) {
       </div>
 
       <!-- Tab 7: Toko Online Aset -->
-      <div v-else-if="activeTab === 'online_shops'" class="table-wrap">
+      <div v-else class="table-wrap">
         <table>
           <thead>
             <tr>
@@ -721,57 +702,6 @@ async function removeRow(row: { id: string; name: string; prefix?: string }) {
             </tr>
             <tr v-if="!filteredOnlineShops.length">
               <td colspan="6"><div class="empty-state compact">Belum ada toko online aset terdaftar.</div></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <!-- Tab 8: Arsip Kode Terpakai -->
-      <div v-else class="table-wrap">
-        <div class="archive-rule-banner">
-          <Archive :size="16" aria-hidden="true" />
-          <span>
-            Setiap kode aset yang pernah dipakai lalu pindah kategori, berubah prefix, atau dihapus akan dikunci permanen di sini agar
-            <strong>tidak pernah terpakai ulang</strong> dan tetap memiliki riwayat audit.
-          </span>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>Kode Arsip (Terkunci)</th>
-              <th>Nama Aset</th>
-              <th>Alasan Arsip</th>
-              <th>Kode Baru / Tujuan</th>
-              <th>Waktu Arsip &amp; Keterangan</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="arch in paginate(filteredArchives)" :key="arch.id">
-              <td>
-                <span class="asset-code-pill archived">{{ arch.code }}</span>
-              </td>
-              <td>
-                <strong>{{ arch.asset_name }}</strong>
-                <div class="table-sub">Kategori asal: {{ arch.prefix }} · {{ arch.category_name || '-' }}</div>
-              </td>
-              <td>
-                <span class="tag-pill">{{ assetArchiveReasonLabel(arch.reason) }}</span>
-              </td>
-              <td>
-                <span v-if="arch.current_code || arch.new_code" class="asset-code-pill">{{ arch.current_code || arch.new_code }}</span>
-                <span v-else class="table-sub">Dihapus permanen</span>
-              </td>
-              <td>
-                <div>{{ formatDate(arch.archived_at) }}</div>
-                <div class="table-sub">{{ arch.notes || '-' }}</div>
-              </td>
-            </tr>
-            <tr v-if="!filteredArchives.length">
-              <td colspan="5">
-                <div class="empty-state compact">
-                  Belum ada kode yang masuk arsip. Kode otomatis masuk arsip saat aset dipindah kategori atau dihapus.
-                </div>
-              </td>
             </tr>
           </tbody>
         </table>
@@ -895,7 +825,7 @@ async function removeRow(row: { id: string; name: string; prefix?: string }) {
 
         <div class="field">
           <span>Status</span>
-          <ModernSelect v-model="form.active" :options="activeOptions" :searchable="false" />
+          <ModernSelect v-model="form.active" :options="activeOptions" searchable />
         </div>
       </form>
 

@@ -9030,3 +9030,145 @@ button.asset-hbar-item:hover {
   font-weight: 700;
   line-height: 1.3;
 }
+
+/* ============================================================
+   Collapsible Sidebar Tree Sub-Menu (Inventory & Asset)
+   ============================================================ */
+.nav-tree-group {
+  display: grid;
+  gap: 2px;
+}
+
+.nav-tree-trigger {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #b7ccd1;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  transition: background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1), color 0.16s ease;
+}
+
+.nav-tree-trigger:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #ffffff;
+}
+
+.nav-tree-trigger.active {
+  background: rgba(11, 125, 114, 0.22);
+  color: #6ee7d7;
+}
+
+.nav-tree-trigger.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: #2dd4bf;
+}
+
+.nav-tree-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-tree-chevron {
+  flex-shrink: 0;
+  color: #7ea1a9;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), color 0.16s ease;
+}
+
+.nav-tree-chevron.rotated {
+  transform: rotate(180deg);
+}
+
+.nav-tree-trigger.active .nav-tree-chevron {
+  color: #6ee7d7;
+}
+
+.nav-sub-tree {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  margin: 2px 0 4px 19px;
+  padding-left: 14px;
+}
+
+/* Vertical spine line connecting parent to child items */
+.nav-sub-tree::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 18px;
+  width: 1.5px;
+  background: rgba(148, 179, 187, 0.24);
+}
+
+.nav-sub-link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7.5px 11px !important;
+  border-radius: 8px !important;
+  color: #9cb6bd !important;
+  font-size: 12.2px !important;
+  font-weight: 500 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+/* Curved L-shaped branch connector from vertical spine to each sub-item */
+.nav-sub-link::before {
+  content: '' !important;
+  position: absolute !important;
+  left: -14px !important;
+  top: -4px !important;
+  width: 12px !important;
+  height: 22px !important;
+  border-left: 1.5px solid rgba(148, 179, 187, 0.24);
+  border-bottom: 1.5px solid rgba(148, 179, 187, 0.24);
+  border-bottom-left-radius: 7px;
+  background: transparent !important;
+  pointer-events: none;
+}
+
+.nav-sub-link:hover {
+  color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+}
+
+.nav-sub-link.router-link-exact-active {
+  background: rgba(11, 125, 114, 0.28) !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+}
+
+.nav-sub-link.router-link-exact-active::before {
+  border-left-color: #2dd4bf !important;
+  border-bottom-color: #2dd4bf !important;
+  z-index: 1;
+}
+
+.nav-sub-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
