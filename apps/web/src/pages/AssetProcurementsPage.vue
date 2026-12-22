@@ -2,6 +2,7 @@
 import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  AlertCircle,
   AlertTriangle,
   CheckCircle2,
   Edit3,
@@ -12,6 +13,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Settings2,
   ShoppingBag,
   Trash2,
   XCircle,
@@ -23,13 +25,15 @@ import PaginationBar from '@/components/PaginationBar.vue'
 import StatCard from '@/components/StatCard.vue'
 import { api, formatCurrency, formatDate, formatNumber, getApiCacheVersion, invalidateApiCache } from '@/lib/api'
 import {
-  assetPaymentStatusLabel,
   assetProcurementStatusLabel,
   todayIso,
   type AssetCategory,
+  type AssetDepartment,
+  type AssetItemName,
   type AssetProcurement,
   type AssetRefOption,
   type AssetSummaryPayload,
+  type AssetSupplier,
 } from '@/lib/asset-helpers'
 import { useToast } from '@/composables/useToast'
 import { useMasterStore } from '@/stores/master'
@@ -46,8 +50,11 @@ let lastCacheVer = -1
 
 const rows = ref<AssetProcurement[]>([])
 const categories = ref<AssetCategory[]>([])
+const itemNames = ref<AssetItemName[]>([])
 const locations = ref<AssetRefOption[]>([])
 const pics = ref<AssetRefOption[]>([])
+const departments = ref<AssetDepartment[]>([])
+const assetSuppliers = ref<AssetSupplier[]>([])
 
 // Filters
 const statusFilter = ref('all')
@@ -66,13 +73,11 @@ const form = reactive({
   poNumber: '',
   vendorType: 'supplier' as 'supplier' | 'online_shop',
   supplierId: '',
-  supplierName: '',
   departmentName: '',
   reason: '',
   fundingSource: 'company' as 'company' | 'advanced',
   paymentMethod: 'transfer' as 'cash' | 'transfer',
   funderId: '',
-  funderName: '',
   notes: '',
   items: [] as Array<{
     id?: string
@@ -103,6 +108,22 @@ const categoryOptions = computed(() =>
     .map((c) => ({ value: c.id, label: `${c.prefix} : ${c.name}` })),
 )
 
+const itemNameOptions = computed(() => {
+  const list = itemNames.value
+    .filter((i) => i.active)
+    .map((i) => ({
+      value: i.name,
+      label: i.name,
+      badge: i.asset_categories ? `${i.asset_categories.prefix} · ${i.asset_categories.name}` : undefined,
+    }))
+  for (const it of form.items) {
+    if (it.name && !list.some((o) => o.value === it.name)) {
+      list.unshift({ value: it.name, label: it.name, badge: undefined })
+    }
+  }
+  return list
+})
+
 const picOptions = computed(() => [
   { value: '', label: 'Tentukan saat masuk' },
   ...pics.value.filter((p) => p.active).map((p) => ({ value: p.name, label: p.name })),
@@ -113,17 +134,38 @@ const locationOptions = computed(() => [
   ...locations.value.filter((l) => l.active).map((l) => ({ value: l.name, label: l.name })),
 ])
 
-const supplierOptions = computed(() => [
-  { value: '', label: 'Input manual nama supplier / toko' },
-  ...master.suppliers
-    .filter((s) => (s.vendor_type || 'supplier') === form.vendorType)
-    .map((s) => ({ value: s.id, label: s.name, badge: s.code })),
-])
+const departmentOptions = computed(() => {
+  const opts = [
+    { value: '', label: 'Umum / Semua Departemen', sublabel: undefined as string | undefined },
+    ...departments.value
+      .filter((d) => d.active)
+      .map((d) => ({ value: d.name, label: d.name, sublabel: d.code })),
+  ]
+  if (form.departmentName && !opts.some((o) => o.value === form.departmentName)) {
+    opts.push({ value: form.departmentName, label: form.departmentName, sublabel: undefined })
+  }
+  return opts
+})
 
-const funderOptions = computed(() => [
-  { value: '', label: 'Input manual nama penalang' },
-  ...master.funders.map((f) => ({ value: f.id, label: f.name })),
-])
+const filteredModalSuppliers = computed(() => {
+  const byType = assetSuppliers.value.filter(
+    (s) => s.active && (s.vendor_type || 'supplier') === form.vendorType,
+  )
+  return byType.length ? byType : assetSuppliers.value.filter((s) => s.active)
+})
+
+const supplierSelectOptions = computed(() =>
+  filteredModalSuppliers.value.map((s) => ({
+    value: s.id,
+    label: s.name,
+    sublabel: s.contact_name || s.address || undefined,
+    badge: s.code,
+  })),
+)
+
+const funderOptions = computed(() =>
+  master.funders.map((f) => ({ value: f.id, label: f.name, sublabel: f.notes || undefined })),
+)
 
 const statusFilterOptions = [
   { value: 'all', label: 'Semua Status' },
@@ -139,21 +181,26 @@ const fundingFilterOptions = [
   { value: 'advanced', label: 'Talangan' },
 ]
 
-watch(() => form.supplierId, (sid) => {
-  if (!sid) return
-  const sup = master.suppliers.find((s) => s.id === sid)
-  if (sup) form.supplierName = sup.name
-})
-
-watch(() => form.funderId, (fid) => {
-  if (!fid) return
-  const f = master.funders.find((x) => x.id === fid)
-  if (f) form.funderName = f.name
+watch(() => form.vendorType, () => {
+  const list = filteredModalSuppliers.value
+  if (!list.some((s) => s.id === form.supplierId)) {
+    form.supplierId = list[0]?.id || ''
+  }
 })
 
 watch([statusFilter, search, fundingFilter], () => {
   page.value = 1
 })
+
+function onItemNamePicked(idx: number, pickedName: string) {
+  const line = form.items[idx]
+  if (!line) return
+  line.name = pickedName
+  const meta = itemNames.value.find((i) => i.name === pickedName)
+  if (meta?.category_id) {
+    line.categoryId = meta.category_id
+  }
+}
 
 const filteredRows = computed(() => {
   const q = search.value.trim().toLowerCase()
@@ -210,8 +257,11 @@ async function load(force = false) {
     ])
     rows.value = procRes.data || []
     categories.value = sumRes.data.categories || []
+    itemNames.value = sumRes.data.itemNames || []
     locations.value = sumRes.data.locations || []
     pics.value = sumRes.data.pics || []
+    departments.value = sumRes.data.departments || []
+    assetSuppliers.value = sumRes.data.suppliers || []
     lastCacheVer = getApiCacheVersion()
 
     if (route.query.action === 'new') {
@@ -229,9 +279,10 @@ onMounted(() => void load(true))
 onActivated(() => void load(false))
 
 function addItemLine() {
+  const defaultItem = itemNames.value.find((i) => i.active)
   form.items.push({
-    categoryId: categories.value.find((c) => c.active)?.id || categories.value[0]?.id || '',
-    name: '',
+    categoryId: defaultItem?.category_id || categories.value.find((c) => c.active)?.id || categories.value[0]?.id || '',
+    name: defaultItem?.name || '',
     brandType: '',
     orderedQuantity: 1,
     unitPrice: 0,
@@ -253,14 +304,13 @@ function openCreate() {
   form.prNumber = ''
   form.poNumber = ''
   form.vendorType = 'supplier'
-  form.supplierId = ''
-  form.supplierName = ''
+  const firstSup = assetSuppliers.value.find((s) => s.active && (s.vendor_type || 'supplier') === 'supplier') || assetSuppliers.value[0]
+  form.supplierId = firstSup?.id || ''
   form.departmentName = ''
   form.reason = ''
   form.fundingSource = 'company'
   form.paymentMethod = 'transfer'
-  form.funderId = ''
-  form.funderName = ''
+  form.funderId = master.funders[0]?.id || ''
   form.notes = ''
   form.items = []
   addItemLine()
@@ -274,20 +324,21 @@ function openEdit(row: AssetProcurement) {
   form.prNumber = row.pr_number || ''
   form.poNumber = row.po_number || ''
   form.vendorType = row.vendor_type || 'supplier'
-  form.supplierId = row.supplier_id || ''
-  form.supplierName = row.supplier_name
+  const matchedSup =
+    assetSuppliers.value.find((s) => s.id === row.supplier_id) ||
+    assetSuppliers.value.find((s) => s.name.toLowerCase() === row.supplier_name.toLowerCase())
+  form.supplierId = matchedSup?.id || ''
   form.departmentName = row.department_name || ''
   form.reason = row.reason
   form.fundingSource = row.funding_source || 'company'
   form.paymentMethod = row.payment_method || 'transfer'
-  form.funderId = row.funder_id || ''
-  form.funderName = row.funder_name || ''
+  form.funderId = row.funder_id || master.funders.find((f) => f.name === row.funder_name)?.id || ''
   form.notes = row.notes || ''
   form.items = row.items.map((it) => ({
     id: it.id,
     categoryId: it.category_id,
     name: it.name,
-    brandType: it.brand_type || '',
+    brandType: (it.brand_type || '').toUpperCase(),
     orderedQuantity: Number(it.ordered_quantity || 1),
     unitPrice: Number(it.unit_price || 0),
     pic: it.pic || '',
@@ -298,12 +349,18 @@ function openEdit(row: AssetProcurement) {
 }
 
 async function submit() {
-  if (!form.supplierName.trim()) {
-    toast.error('Nama supplier atau toko wajib diisi.')
+  const chosenSup = assetSuppliers.value.find((s) => s.id === form.supplierId)
+  if (!chosenSup) {
+    toast.error('Pilih Supplier / Toko Online terlebih dahulu (tambah di Pengaturan Aset jika belum ada).')
     return
   }
   if (!form.items.length || form.items.some((it) => !it.categoryId || !it.name.trim())) {
     toast.error('Lengkapi kategori dan nama barang pada setiap baris item.')
+    return
+  }
+  const chosenFunder = form.fundingSource === 'advanced' ? master.funders.find((f) => f.id === form.funderId) : null
+  if (form.fundingSource === 'advanced' && !chosenFunder) {
+    toast.error('Pilih pihak penalang terlebih dahulu.')
     return
   }
   saving.value = true
@@ -313,21 +370,21 @@ async function submit() {
       expectedDate: form.expectedDate || null,
       prNumber: form.prNumber.trim() || null,
       poNumber: form.poNumber.trim() || null,
-      supplierId: form.supplierId || null,
-      supplierName: form.supplierName.trim(),
+      supplierId: chosenSup.id,
+      supplierName: chosenSup.name,
       vendorType: form.vendorType,
       departmentName: form.departmentName.trim() || null,
       reason: form.reason.trim(),
       fundingSource: form.fundingSource,
       paymentMethod: form.paymentMethod,
-      funderId: form.fundingSource === 'advanced' ? (form.funderId || null) : null,
-      funderName: form.fundingSource === 'advanced' ? (form.funderName.trim() || null) : null,
+      funderId: chosenFunder?.id || null,
+      funderName: chosenFunder?.name || null,
       notes: form.notes.trim() || null,
       items: form.items.map((it) => ({
         id: it.id,
         categoryId: it.categoryId,
         name: it.name.trim(),
-        brandType: it.brandType.trim() || null,
+        brandType: it.brandType.trim().toUpperCase() || null,
         orderedQuantity: Number(it.orderedQuantity || 1),
         unitPrice: Number(it.unitPrice || 0),
         pic: it.pic.trim() || null,
@@ -451,7 +508,7 @@ async function removeRow(row: AssetProcurement) {
       <StatCard
         label="Total Nilai Pengadaan"
         :value="formatCurrency(stats.totalBudget)"
-        hint="Akumulasi PO aktif & selesai"
+        hint="Tercatat otomatis di History Pembayaran"
         :icon="ShoppingBag"
       />
     </section>
@@ -479,7 +536,7 @@ async function removeRow(row: AssetProcurement) {
         <div v-else-if="!pagedRows.length" class="empty-state compact">
           <ShoppingBag :size="28" aria-hidden="true" />
           <strong>Belum ada dokumen pengadaan aset.</strong>
-          <span>Buat pengadaan aset baru untuk melacak PO hingga barang masuk dan pembayaran per unit.</span>
+          <span>Buat pengadaan aset baru untuk melacak PO hingga barang masuk dan history pembayaran.</span>
           <button type="button" class="primary-button xs" style="margin-top:6px;" @click="openCreate">
             <Plus :size="14" aria-hidden="true" /> Buat Pengadaan Aset
           </button>
@@ -488,10 +545,10 @@ async function removeRow(row: AssetProcurement) {
           <thead>
             <tr>
               <th>No. Dokumen &amp; Tanggal</th>
-              <th>Supplier / Toko</th>
+              <th>Supplier / Toko &amp; Dept</th>
               <th>Rincian Unit Aset</th>
               <th>Progress Terima</th>
-              <th>Nilai &amp; Pembayaran</th>
+              <th>Total Nominal</th>
               <th>Status</th>
               <th />
             </tr>
@@ -505,8 +562,8 @@ async function removeRow(row: AssetProcurement) {
               <td>
                 <strong>{{ r.supplier_name }}</strong>
                 <div class="table-sub">
-                  {{ r.vendor_type === 'online_shop' ? 'Toko Online' : 'Supplier' }}
-                  · {{ r.funding_source === 'advanced' ? `Talangan (${r.funder_name || 'Pribadi'})` : 'Dana Perusahaan' }}
+                  {{ r.vendor_type === 'online_shop' ? 'Toko Online' : 'Supplier Resmi' }}
+                  <template v-if="r.department_name"> · {{ r.department_name }}</template>
                 </div>
               </td>
               <td>
@@ -529,8 +586,8 @@ async function removeRow(row: AssetProcurement) {
               <td style="white-space:nowrap;">
                 <strong>{{ formatCurrency(r.total_amount) }}</strong>
                 <div class="table-sub">
-                  {{ assetPaymentStatusLabel(r.payment_status) }}
-                  <template v-if="r.paid_amount > 0"> · {{ formatCurrency(r.paid_amount) }}</template>
+                  {{ r.funding_source === 'advanced' ? `Talangan (${r.funder_name || '-'})` : 'Kas Perusahaan' }}
+                  · {{ r.payment_method === 'cash' ? 'Tunai' : 'Transfer' }}
                 </div>
               </td>
               <td>
@@ -589,7 +646,7 @@ async function removeRow(row: AssetProcurement) {
     <BaseModal
       :open="showModal"
       :title="editingId ? 'Ubah Pengadaan Aset' : 'Buat Pengadaan Aset Baru'"
-      subtitle="Rencanakan pembelian aset per kategori. Setelah barang tiba, catat di Barang Masuk Aset agar kode unit terbit otomatis."
+      subtitle="Rencanakan pembelian aset per kategori. Nominal pengadaan otomatis masuk ke History Pembayaran Aset."
       size="xl"
       @close="showModal = false"
     >
@@ -609,25 +666,36 @@ async function removeRow(row: AssetProcurement) {
           </label>
         </div>
 
-        <div class="form-grid-3">
+        <div class="form-grid-2">
           <div class="field">
-            <span>Jenis Vendor</span>
+            <span>Jenis Vendor *</span>
             <ModernSelect
               v-model="form.vendorType"
               :options="[
-                { value: 'supplier', label: 'Supplier Resmi' },
-                { value: 'online_shop', label: 'Toko Online' },
+                { value: 'supplier', label: 'Supplier Resmi Aset' },
+                { value: 'online_shop', label: 'Toko Online Aset' },
               ]"
             />
           </div>
           <div class="field">
-            <span>Pilih dari Master Supplier</span>
-            <ModernSelect v-model="form.supplierId" :options="supplierOptions" searchable />
+            <div class="field-label-row">
+              <span>{{ form.vendorType === 'online_shop' ? 'Nama Toko Online *' : 'Nama Supplier *' }}</span>
+              <button
+                type="button"
+                class="inline-link-btn"
+                @click="() => { showModal = false; router.push({ name: 'assets-settings', query: { tab: form.vendorType === 'online_shop' ? 'online_shops' : 'suppliers' } }) }"
+              >
+                <Settings2 :size="12" aria-hidden="true" /> Atur {{ form.vendorType === 'online_shop' ? 'Toko Online' : 'Supplier' }}
+              </button>
+            </div>
+            <ModernSelect
+              v-model="form.supplierId"
+              :options="supplierSelectOptions"
+              :placeholder="form.vendorType === 'online_shop' ? 'Pilih toko online...' : 'Pilih supplier resmi...'"
+              searchable
+              required
+            />
           </div>
-          <label class="field">
-            <span>Nama Supplier / Toko *</span>
-            <input v-model="form.supplierName" required placeholder="Contoh: PT Mitra Teknologi / Tokopedia" />
-          </label>
         </div>
 
         <div class="form-grid-3">
@@ -651,26 +719,29 @@ async function removeRow(row: AssetProcurement) {
               ]"
             />
           </div>
-          <label class="field">
-            <span>Departemen / Pemohon</span>
-            <input v-model="form.departmentName" placeholder="Contoh: Operasional / IT" />
-          </label>
+          <div class="field">
+            <div class="field-label-row">
+              <span>Departemen / Pemohon</span>
+              <button
+                type="button"
+                class="inline-link-btn"
+                @click="() => { showModal = false; router.push({ name: 'assets-settings', query: { tab: 'departments' } }) }"
+              >
+                <Settings2 :size="12" aria-hidden="true" /> Atur Departemen
+              </button>
+            </div>
+            <ModernSelect v-model="form.departmentName" :options="departmentOptions" searchable />
+          </div>
         </div>
 
-        <div v-if="form.fundingSource === 'advanced'" class="form-grid-2">
-          <div class="field">
-            <span>Pilih Penalang dari Master</span>
-            <ModernSelect v-model="form.funderId" :options="funderOptions" searchable />
-          </div>
-          <label class="field">
-            <span>Nama Pihak Penalang *</span>
-            <input v-model="form.funderName" required placeholder="Nama pihak penalang dana" />
-          </label>
+        <div v-if="form.fundingSource === 'advanced'" class="field">
+          <span>Pihak Penalang *</span>
+          <ModernSelect v-model="form.funderId" :options="funderOptions" placeholder="Pilih pihak penalang..." searchable required />
         </div>
 
         <label class="field">
           <span>Keperluan / Alasan Pengadaan *</span>
-          <input v-model="form.reason" required placeholder="Contoh: Pengadaan laptop baru tim engineering Q4" />
+          <input v-model="form.reason" required placeholder="Contoh: Pengadaan laptop baru tim operasional Q4" />
         </label>
 
         <!-- Items Builder -->
@@ -678,26 +749,50 @@ async function removeRow(row: AssetProcurement) {
           <div class="workflow-lines-head">
             <div>
               <strong>Daftar Unit Aset yang Dipesan</strong>
-              <small>Setiap unit yang diterima nanti akan otomatis mendapat kode unik per kategori.</small>
+              <small>Pilih Nama Barang &amp; Kategori dari Pengaturan Aset. Merk / Tipe wajib huruf KAPITAL.</small>
             </div>
-            <button type="button" class="secondary-button xs" @click="addItemLine">
-              <Plus :size="14" aria-hidden="true" /> Tambah Baris
-            </button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button
+                type="button"
+                class="secondary-button xs"
+                @click="() => { showModal = false; router.push({ name: 'assets-settings', query: { tab: 'item_names' } }) }"
+              >
+                <Settings2 :size="13" aria-hidden="true" /> Atur Nama Barang
+              </button>
+              <button type="button" class="secondary-button xs" @click="addItemLine">
+                <Plus :size="14" aria-hidden="true" /> Tambah Baris
+              </button>
+            </div>
           </div>
 
           <div v-for="(it, idx) in form.items" :key="idx" class="workflow-line-card">
             <div class="form-grid-3">
               <div class="field">
+                <span>Nama Barang Aset *</span>
+                <ModernSelect
+                  :model-value="it.name"
+                  :options="itemNameOptions"
+                  placeholder="Pilih nama barang..."
+                  searchable
+                  required
+                  @update:model-value="onItemNamePicked(idx, String($event || ''))"
+                />
+              </div>
+              <div class="field">
                 <span>Kategori Aset *</span>
                 <ModernSelect v-model="it.categoryId" :options="categoryOptions" searchable required />
               </div>
               <label class="field">
-                <span>Nama Barang Aset *</span>
-                <input v-model="it.name" required placeholder="Contoh: Laptop Kerja / Motor Operasional" />
-              </label>
-              <label class="field">
-                <span>Merk / Tipe</span>
-                <input v-model="it.brandType" placeholder="Contoh: Lenovo ThinkPad / Honda Vario" />
+                <span>Merk / Tipe (HURUF KAPITAL)</span>
+                <input
+                  v-model="it.brandType"
+                  placeholder="CONTOH: LENOVO THINKPAD"
+                  style="text-transform:uppercase;"
+                  @input="it.brandType = it.brandType.toUpperCase()"
+                />
+                <small class="caps-alert-hint">
+                  <AlertCircle :size="12" aria-hidden="true" /> Wajib menggunakan HURUF KAPITAL.
+                </small>
               </label>
             </div>
             <div class="form-grid-4">
@@ -733,14 +828,14 @@ async function removeRow(row: AssetProcurement) {
           </div>
 
           <div class="workflow-total-strip">
-            <span>Estimasi Total Pengadaan</span>
+            <span>Total Nilai Pengadaan</span>
             <strong>{{ formatCurrency(formGrandTotal) }}</strong>
           </div>
         </div>
 
         <label class="field">
           <span>Catatan Tambahan</span>
-          <textarea v-model="form.notes" rows="2" placeholder="Catatan garansi, termin pembayaran, atau pengiriman..." />
+          <textarea v-model="form.notes" rows="2" placeholder="Catatan garansi atau pengiriman..." />
         </label>
       </form>
 
@@ -766,16 +861,16 @@ async function removeRow(row: AssetProcurement) {
             <strong>{{ detailRow.procurement_no }} · {{ detailRow.po_number || '-' }}</strong>
           </div>
           <div class="asset-info-cell">
-            <small>Supplier / Toko</small>
-            <strong>{{ detailRow.supplier_name }}</strong>
+            <small>Supplier / Toko &amp; Departemen</small>
+            <strong>{{ detailRow.supplier_name }}{{ detailRow.department_name ? ` · ${detailRow.department_name}` : '' }}</strong>
           </div>
           <div class="asset-info-cell">
             <small>Tanggal &amp; Estimasi</small>
             <strong>{{ formatDate(detailRow.procurement_date) }} · Est: {{ detailRow.expected_date ? formatDate(detailRow.expected_date) : '-' }}</strong>
           </div>
           <div class="asset-info-cell">
-            <small>Total &amp; Terbayar</small>
-            <strong>{{ formatCurrency(detailRow.total_amount) }} (Bayar: {{ formatCurrency(detailRow.paid_amount) }})</strong>
+            <small>Total Nilai &amp; Dana</small>
+            <strong>{{ formatCurrency(detailRow.total_amount) }} ({{ detailRow.funding_source === 'advanced' ? 'Talangan' : 'Kas Perusahaan' }})</strong>
           </div>
           <div class="asset-info-cell" style="grid-column:1 / -1;">
             <small>Alasan Pengadaan</small>

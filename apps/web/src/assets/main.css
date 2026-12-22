@@ -9014,3 +9014,19 @@ button.asset-hbar-item:hover {
     padding: 6px 11px;
   }
 }
+
+/* Uppercase Alert Hint for Merk / Tipe */
+.caps-alert-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #fff1ed;
+  border: 1px solid #f5c2b2;
+  color: #9a2a0b;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+}

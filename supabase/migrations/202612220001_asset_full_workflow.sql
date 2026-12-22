@@ -211,3 +211,108 @@ grant select on public.asset_receipts to authenticated;
 grant select on public.asset_payments to authenticated;
 grant select on public.asset_stocktakes to authenticated;
 grant select on public.asset_stocktake_items to authenticated;
+
+-- ============================================================================
+-- 7. Master Referensi Khusus Modul Aset (Selaras dengan Master Inventory)
+--    - Daftar Nama Barang Aset (asset_item_names)
+--    - Departemen Aset (asset_departments — meniru struktur public.departments)
+--    - Supplier Resmi & Toko Online Aset (asset_suppliers — meniru public.suppliers)
+-- ============================================================================
+
+create table if not exists public.asset_item_names (
+  id uuid primary key default gen_random_uuid(),
+  category_id uuid references public.asset_categories(id) on delete set null,
+  name text not null unique,
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.asset_departments (
+  id uuid primary key default gen_random_uuid(),
+  code text not null unique,
+  name text not null unique,
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.asset_suppliers (
+  id uuid primary key default gen_random_uuid(),
+  code text not null unique,
+  name text not null,
+  vendor_type text not null default 'supplier' check (vendor_type in ('supplier', 'online_shop')),
+  contact_name text,
+  phone text,
+  address text,
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_asset_suppliers_type on public.asset_suppliers(vendor_type);
+create index if not exists idx_asset_item_names_cat on public.asset_item_names(category_id);
+
+-- RLS & Grants
+alter table public.asset_item_names enable row level security;
+alter table public.asset_departments enable row level security;
+alter table public.asset_suppliers enable row level security;
+
+drop policy if exists "asset_item_names_select" on public.asset_item_names;
+create policy "asset_item_names_select" on public.asset_item_names for select to authenticated using (true);
+
+drop policy if exists "asset_departments_select" on public.asset_departments;
+create policy "asset_departments_select" on public.asset_departments for select to authenticated using (true);
+
+drop policy if exists "asset_suppliers_select" on public.asset_suppliers;
+create policy "asset_suppliers_select" on public.asset_suppliers for select to authenticated using (true);
+
+grant all privileges on public.asset_item_names to postgres, service_role;
+grant all privileges on public.asset_departments to postgres, service_role;
+grant all privileges on public.asset_suppliers to postgres, service_role;
+grant select on public.asset_item_names to authenticated;
+grant select on public.asset_departments to authenticated;
+grant select on public.asset_suppliers to authenticated;
+
+-- Seed Master Departemen Aset (meniru & menyalin dari public.departments bila sudah ada)
+insert into public.asset_departments (code, name, active)
+select code, name, active from public.departments
+on conflict (code) do nothing;
+
+insert into public.asset_departments (code, name, active) values
+  ('OPS', 'Operasional Produksi', true),
+  ('HSE', 'K3 & Keselamatan Kerja', true),
+  ('MTC', 'Maintenance & Teknik', true),
+  ('LOG', 'Logistik & Gudang', true),
+  ('ENG', 'Engineering & Proyek', true)
+on conflict (code) do nothing;
+
+-- Seed Supplier Resmi & Toko Online Khusus Aset (Idempoten)
+insert into public.asset_suppliers (code, name, vendor_type, contact_name, phone, address, active) values
+  ('ASUP-01', 'PT Graha Teknologi Nusantara', 'supplier', 'Andi Pratama', '0812-3000-1100', 'Jakarta Pusat', true),
+  ('ASUP-02', 'CV Sentosa Furnitur & Kantor', 'supplier', 'Siti Rahma', '0813-4000-2200', 'Bekasi Barat', true),
+  ('ASUP-03', 'PT Armada Niaga Sejahtera', 'supplier', 'Hendra Kusuma', '0811-5000-3300', 'Jakarta Utara', true),
+  ('AOL-01', 'Tokopedia (Official Asset Store)', 'online_shop', 'CS Tokopedia', null, 'https://www.tokopedia.com', true),
+  ('AOL-02', 'Shopee (Corporate Electronics)', 'online_shop', 'CS Shopee', null, 'https://shopee.co.id', true),
+  ('AOL-03', 'Blibli (Business Flagship)', 'online_shop', 'CS Blibli', null, 'https://www.blibli.com', true)
+on conflict (code) do nothing;
+
+-- Seed Daftar Nama Barang Aset Default (Idempoten)
+insert into public.asset_item_names (name, category_id, active)
+select v.name, c.id, true
+from (values
+  ('AC Split', 'A'),
+  ('Televisi / Smart TV', 'A'),
+  ('Proyektor', 'A'),
+  ('Laptop Kerja', 'B'),
+  ('Komputer Desktop / PC', 'B'),
+  ('Printer & Scanner', 'B'),
+  ('Meja Kerja', 'C'),
+  ('Kursi Kantor', 'C'),
+  ('Lemari Arsip', 'C'),
+  ('Genset / Mesin Peralatan', 'D'),
+  ('Mobil Operasional', 'E'),
+  ('Motor Operasional', 'E')
+) as v(name, prefix)
+left join public.asset_categories c on c.prefix = v.prefix
+on conflict (name) do nothing;

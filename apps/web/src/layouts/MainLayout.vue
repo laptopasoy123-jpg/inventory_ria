@@ -101,13 +101,13 @@ const assetNavGroups = [
   {
     section: 'Keuangan',
     items: [
-      { name: 'assets-payments', label: 'Pembayaran Aset', icon: ReceiptText },
+      { name: 'assets-payments', label: 'History Pembayaran', icon: ReceiptText },
     ],
   },
   {
     section: 'Konfigurasi',
     items: [
-      { name: 'assets-settings', label: 'Pengaturan & Arsip Kode', icon: Settings2 },
+      { name: 'assets-settings', label: 'Pengaturan & Master Aset', icon: Settings2 },
       { name: 'users-approval', label: 'Persetujuan User', icon: UserCheck },
     ],
   },
@@ -187,7 +187,8 @@ function prefetchNav(name: string) {
     prefetchApi('/api/assets/stocktakes')
   } else if (name === 'assets-payments') {
     void import('@/pages/AssetPaymentsPage.vue')
-    prefetchApi('/api/assets/payments')
+    prefetchApi('/api/assets/procurements')
+    prefetchApi('/api/assets/receipts')
   } else if (name === 'assets-settings') {
     void import('@/pages/AssetSettingsPage.vue')
     prefetchApi('/api/assets/summary')

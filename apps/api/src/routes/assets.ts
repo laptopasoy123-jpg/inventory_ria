@@ -3,7 +3,9 @@ import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import {
   assetCategorySchema,
+  assetDepartmentSchema,
   assetExitSchema,
+  assetItemNameSchema,
   assetLocationSchema,
   assetPaymentSchema,
   assetPicSchema,
@@ -11,6 +13,7 @@ import {
   assetReceiptSchema,
   assetSchema,
   assetStocktakeCreateSchema,
+  assetSupplierSchema,
 } from '@inventaris/contracts'
 import type { AppEnv } from '../types'
 
@@ -74,6 +77,54 @@ assetRoutes.delete('/pics/:id', async (c) => {
   return c.json({ message: 'PIC aset berhasil dihapus' })
 })
 
+// Asset Item Names (Master Nama Barang Aset)
+assetRoutes.post('/item-names', zValidator('json', assetItemNameSchema), async (c) => {
+  const data = await c.get('service').saveAssetItemName(null, c.req.valid('json'))
+  return c.json({ data, message: 'Nama barang aset berhasil ditambahkan' }, 201)
+})
+
+assetRoutes.put('/item-names/:id', zValidator('json', assetItemNameSchema), async (c) => {
+  const data = await c.get('service').saveAssetItemName(c.req.param('id'), c.req.valid('json'))
+  return c.json({ data, message: 'Nama barang aset berhasil diperbarui' })
+})
+
+assetRoutes.delete('/item-names/:id', async (c) => {
+  await c.get('service').deleteAssetItemName(c.req.param('id'))
+  return c.json({ message: 'Nama barang aset berhasil dihapus' })
+})
+
+// Asset Departments (Master Departemen Aset)
+assetRoutes.post('/departments', zValidator('json', assetDepartmentSchema), async (c) => {
+  const data = await c.get('service').saveAssetDepartment(null, c.req.valid('json'))
+  return c.json({ data, message: 'Departemen aset berhasil ditambahkan' }, 201)
+})
+
+assetRoutes.put('/departments/:id', zValidator('json', assetDepartmentSchema), async (c) => {
+  const data = await c.get('service').saveAssetDepartment(c.req.param('id'), c.req.valid('json'))
+  return c.json({ data, message: 'Departemen aset berhasil diperbarui' })
+})
+
+assetRoutes.delete('/departments/:id', async (c) => {
+  await c.get('service').deleteAssetDepartment(c.req.param('id'))
+  return c.json({ message: 'Departemen aset berhasil dihapus' })
+})
+
+// Asset Suppliers & Online Shops (Master Supplier & Toko Online Aset)
+assetRoutes.post('/suppliers', zValidator('json', assetSupplierSchema), async (c) => {
+  const data = await c.get('service').saveAssetSupplier(null, c.req.valid('json'))
+  return c.json({ data, message: 'Supplier / Toko aset berhasil ditambahkan' }, 201)
+})
+
+assetRoutes.put('/suppliers/:id', zValidator('json', assetSupplierSchema), async (c) => {
+  const data = await c.get('service').saveAssetSupplier(c.req.param('id'), c.req.valid('json'))
+  return c.json({ data, message: 'Supplier / Toko aset berhasil diperbarui' })
+})
+
+assetRoutes.delete('/suppliers/:id', async (c) => {
+  await c.get('service').deleteAssetSupplier(c.req.param('id'))
+  return c.json({ message: 'Supplier / Toko aset berhasil dihapus' })
+})
+
 // Asset Procurements (Pengadaan Aset)
 assetRoutes.get('/procurements', async (c) => {
   const data = await c.get('service').listAssetProcurements({
@@ -125,6 +176,28 @@ assetRoutes.post('/receipts', zValidator('json', assetReceiptSchema), async (c) 
     201,
   )
 })
+
+assetRoutes.put(
+  '/receipts/:id',
+  zValidator(
+    'json',
+    z.object({
+      receivedDate: z.coerce.date().optional(),
+      supplierId: z.string().uuid().nullable().optional(),
+      supplierName: z.string().trim().max(160).nullable().optional(),
+      fundingSource: z.enum(['company', 'advanced']).optional(),
+      paymentMethod: z.enum(['cash', 'transfer']).optional(),
+      funderName: z.string().trim().max(160).nullable().optional(),
+      reason: z.string().trim().max(1000).nullable().optional(),
+      notes: z.string().trim().max(1000).nullable().optional(),
+      totalValue: z.coerce.number().min(0).optional(),
+    }),
+  ),
+  async (c) => {
+    const data = await c.get('service').updateAssetReceipt(c.req.param('id'), c.req.valid('json'))
+    return c.json({ data, message: 'History transaksi barang masuk aset diperbarui' })
+  },
+)
 
 assetRoutes.delete('/receipts/:id', async (c) => {
   await c.get('service').deleteAssetReceipt(c.req.param('id'))

@@ -2,6 +2,7 @@
 import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  AlertCircle,
   AlertTriangle,
   Archive,
   ArchiveX,
@@ -48,12 +49,12 @@ import {
   assetArchiveReasonLabel,
   assetAuditLabel,
   assetExitLabel,
-  assetPaymentStatusLabel,
   assetStatusLabel,
   todayIso,
   type AssetCategory,
   type AssetCodeArchive,
   type AssetExitType,
+  type AssetItemName,
   type AssetRecord,
   type AssetRefOption,
   type AssetStatus,
@@ -73,6 +74,7 @@ const saving = ref(false)
 let lastCacheVer = -1
 
 const categories = ref<AssetCategory[]>([])
+const itemNames = ref<AssetItemName[]>([])
 const locations = ref<AssetRefOption[]>([])
 const pics = ref<AssetRefOption[]>([])
 const assets = ref<AssetRecord[]>([])
@@ -206,6 +208,7 @@ async function fetchAssets(force = false) {
   try {
     const res = await api<{ data: AssetSummaryPayload }>('/api/assets/summary')
     categories.value = res.data.categories || []
+    itemNames.value = res.data.itemNames || []
     locations.value = res.data.locations || []
     pics.value = res.data.pics || []
     assets.value = res.data.assets || []
@@ -346,6 +349,30 @@ const picSelectOptions = computed(() => {
   return opts
 })
 
+const itemNameSelectOptions = computed(() => {
+  const opts = itemNames.value
+    .filter((i) => i.active)
+    .map((i) => ({
+      value: i.name,
+      label: i.name,
+      badge: i.asset_categories ? `${i.asset_categories.prefix} · ${i.asset_categories.name}` : undefined,
+    }))
+  if (editingAsset.value?.name && !opts.some((o) => o.value === editingAsset.value!.name)) {
+    opts.unshift({ value: editingAsset.value.name, label: editingAsset.value.name, badge: undefined })
+  }
+  return opts
+})
+
+function onAssetItemNamePicked(pickedName: string) {
+  assetForm.name = pickedName
+  if (!editingAsset.value) {
+    const meta = itemNames.value.find((i) => i.name === pickedName)
+    if (meta?.category_id) {
+      assetForm.categoryId = meta.category_id
+    }
+  }
+}
+
 const categoryFilterOptions = computed(() => [
   { value: 'all', label: 'Semua Kategori' },
   ...categories.value.map((c) => ({
@@ -479,11 +506,12 @@ function openCreateAsset() {
     return
   }
   editingAsset.value = null
+  const defaultItem = itemNames.value.find((i) => i.active)
   assetForm.categoryId =
     categoryFilter.value !== 'all'
       ? categoryFilter.value
-      : categories.value.find((c) => c.active)?.id || categories.value[0]?.id || ''
-  assetForm.name = ''
+      : defaultItem?.category_id || categories.value.find((c) => c.active)?.id || categories.value[0]?.id || ''
+  assetForm.name = defaultItem?.name || ''
   assetForm.brandType = ''
   assetForm.pic = picSelectOptions.value[0]?.value || ''
   assetForm.location = locationSelectOptions.value[0]?.value || ''
@@ -498,7 +526,7 @@ function openEditAsset(a: AssetRecord) {
   editingAsset.value = a
   assetForm.categoryId = a.category_id
   assetForm.name = a.name
-  assetForm.brandType = a.brand_type || ''
+  assetForm.brandType = (a.brand_type || '').toUpperCase()
   assetForm.pic = a.pic
   assetForm.location = a.location
   assetForm.entryDate = a.entry_date || todayIso()
@@ -561,7 +589,7 @@ async function submitAsset() {
     const payload = {
       categoryId: assetForm.categoryId,
       name: assetForm.name.trim(),
-      brandType: assetForm.brandType.trim() || null,
+      brandType: assetForm.brandType.trim().toUpperCase() || null,
       pic: assetForm.pic.trim(),
       location: assetForm.location.trim(),
       entryDate: assetForm.entryDate,
@@ -1135,15 +1163,39 @@ function exportAssetsCsv() {
           </div>
         </div>
 
-        <!-- 2. Nama Barang & Merk/Tipe -->
+        <!-- 2. Nama Barang (Dropdown dari Pengaturan Aset) & Merk/Tipe (KAPITAL) -->
         <div class="form-grid-2">
+          <div class="field">
+            <div class="field-label-row">
+              <span>Nama Barang *</span>
+              <button
+                type="button"
+                class="inline-link-btn"
+                @click="() => { showAssetModal = false; router.push({ name: 'assets-settings', query: { tab: 'item_names' } }) }"
+              >
+                <Settings2 :size="12" aria-hidden="true" /> Atur Nama Barang
+              </button>
+            </div>
+            <ModernSelect
+              :model-value="assetForm.name"
+              :options="itemNameSelectOptions"
+              placeholder="Pilih nama barang aset..."
+              searchable
+              required
+              @update:model-value="onAssetItemNamePicked(String($event || ''))"
+            />
+          </div>
           <label class="field">
-            <span>Nama Barang *</span>
-            <input v-model="assetForm.name" required placeholder="Contoh: AC Split 2 PK / Laptop Kerja" />
-          </label>
-          <label class="field">
-            <span>Merk / Tipe</span>
-            <input v-model="assetForm.brandType" placeholder="Contoh: Daikin FTKC50 / Dell Latitude" />
+            <span>Merk / Tipe (HURUF KAPITAL)</span>
+            <input
+              v-model="assetForm.brandType"
+              placeholder="CONTOH: DAIKIN FTKC50 / DELL LATITUDE"
+              style="text-transform:uppercase;"
+              @input="assetForm.brandType = assetForm.brandType.toUpperCase()"
+            />
+            <small class="caps-alert-hint">
+              <AlertCircle :size="12" aria-hidden="true" /> Perhatian: Wajib menggunakan HURUF KAPITAL.
+            </small>
           </label>
         </div>
 
@@ -1384,11 +1436,11 @@ function exportAssetsCsv() {
             <strong>{{ formatDate(detailAsset.entry_date) }} · {{ detailAsset.supplier_name || 'Tanpa supplier' }}</strong>
           </div>
           <div class="asset-info-cell">
-            <small>Nilai Perolehan &amp; Pembayaran</small>
+            <small>Nilai Perolehan (Rp)</small>
             <strong style="color:#0b7d72;">
               {{ formatCurrency(detailAsset.purchase_value || 0) }}
               <span class="table-sub" style="display:block;font-weight:600;">
-                {{ assetPaymentStatusLabel(detailAsset.payment_status) }} · Bayar {{ formatCurrency(detailAsset.paid_amount || 0) }}
+                {{ detailAsset.acquisition_source === 'procurement' ? `Via Pengadaan (${detailAsset.po_number || detailAsset.procurement_no || 'PO'})` : 'Masuk Langsung (Non-PO)' }}
               </span>
             </strong>
           </div>
@@ -1456,9 +1508,9 @@ function exportAssetsCsv() {
         <button
           type="button"
           class="secondary-button"
-          @click="() => { showDetailModal = false; router.push({ name: 'assets-payments', query: { assetId: detailAsset!.id } }) }"
+          @click="() => { showDetailModal = false; router.push({ name: 'assets-payments' }) }"
         >
-          <ReceiptText :size="14" aria-hidden="true" /> Pembayaran Unit
+          <ReceiptText :size="14" aria-hidden="true" /> History Pembayaran
         </button>
         <button type="button" class="secondary-button" @click="() => { showDetailModal = false; openEditAsset(detailAsset!) }">
           <Edit3 :size="14" aria-hidden="true" /> Ubah Aset

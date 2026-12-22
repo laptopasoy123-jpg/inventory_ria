@@ -103,6 +103,20 @@ const locationFilterOptions = computed(() => [
   ...locations.value.map((l) => ({ value: l.name, label: l.name })),
 ])
 
+const moveTargetLocationOptions = computed(() =>
+  locations.value
+    .filter((l) => l.active)
+    .map((l) => ({ value: l.name, label: l.name })),
+)
+
+function selectAuditResult(line: AuditDraftLine, result: AssetAuditResult) {
+  line.checkResult = result
+  if (result === 'moved' && !line.actualLocation) {
+    const alt = locations.value.find((l) => l.active && l.name !== line.expectedLocation)
+    line.actualLocation = alt?.name || locations.value.find((l) => l.active)?.name || ''
+  }
+}
+
 const categoryFilterOptions = computed(() => [
   { value: 'all', label: 'Semua Kategori' },
   ...categories.value.map((c) => ({ value: c.id, label: `${c.prefix} : ${c.name}` })),
@@ -301,6 +315,11 @@ async function submit(finalizeNow: boolean) {
   const itemsToSave = scopedDraftLines.value
   if (!itemsToSave.length) {
     toast.error('Tidak ada unit aset dalam ruang lingkup opname yang dipilih.')
+    return
+  }
+  const missingMoveLoc = itemsToSave.find((l) => l.checkResult === 'moved' && !l.actualLocation.trim())
+  if (missingMoveLoc) {
+    toast.error(`Pilih lokasi tujuan pindah untuk unit ${missingMoveLoc.code} (${missingMoveLoc.name}).`)
     return
   }
   saving.value = true
@@ -702,7 +721,7 @@ function exportSessionCsv(st: AssetStocktakeRecord) {
                       type="button"
                       class="audit-choice-btn found"
                       :class="{ active: l.checkResult === 'found' }"
-                      @click="l.checkResult = 'found'"
+                      @click="selectAuditResult(l, 'found')"
                     >
                       Ada
                     </button>
@@ -710,7 +729,7 @@ function exportSessionCsv(st: AssetStocktakeRecord) {
                       type="button"
                       class="audit-choice-btn missing"
                       :class="{ active: l.checkResult === 'missing' }"
-                      @click="l.checkResult = 'missing'"
+                      @click="selectAuditResult(l, 'missing')"
                     >
                       Hilang
                     </button>
@@ -718,7 +737,7 @@ function exportSessionCsv(st: AssetStocktakeRecord) {
                       type="button"
                       class="audit-choice-btn damaged"
                       :class="{ active: l.checkResult === 'damaged' }"
-                      @click="l.checkResult = 'damaged'"
+                      @click="selectAuditResult(l, 'damaged')"
                     >
                       Rusak
                     </button>
@@ -726,24 +745,26 @@ function exportSessionCsv(st: AssetStocktakeRecord) {
                       type="button"
                       class="audit-choice-btn moved"
                       :class="{ active: l.checkResult === 'moved' }"
-                      @click="l.checkResult = 'moved'"
+                      @click="selectAuditResult(l, 'moved')"
                     >
                       Pindah
                     </button>
                   </div>
                 </td>
-                <td style="min-width:190px;">
-                  <input
-                    v-if="l.checkResult === 'moved'"
-                    v-model="l.actualLocation"
-                    class="inline-table-input"
-                    placeholder="Lokasi aktual ditemukan..."
-                    style="margin-bottom:4px;"
-                  />
+                <td style="min-width:220px;">
+                  <div v-if="l.checkResult === 'moved'" style="margin-bottom:5px;">
+                    <ModernSelect
+                      v-model="l.actualLocation"
+                      :options="moveTargetLocationOptions"
+                      placeholder="Pilih lokasi tujuan pindah..."
+                      compact
+                      searchable
+                    />
+                  </div>
                   <input
                     v-model="l.notes"
                     class="inline-table-input"
-                    :placeholder="l.checkResult === 'missing' ? 'Alasan / kronologi hilang...' : 'Catatan kondisi (opsional)'"
+                    :placeholder="l.checkResult === 'missing' ? 'Alasan / kronologi hilang...' : l.checkResult === 'moved' ? 'Catatan pindah lokasi (opsional)' : 'Catatan kondisi (opsional)'"
                   />
                 </td>
               </tr>

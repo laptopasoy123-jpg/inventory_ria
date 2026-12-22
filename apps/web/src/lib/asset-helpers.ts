@@ -17,6 +17,32 @@ export interface AssetRefOption {
   active: boolean
 }
 
+export interface AssetItemName {
+  id: string
+  category_id: string | null
+  name: string
+  active: boolean
+  asset_categories?: { id: string; prefix: string; name: string } | null
+}
+
+export interface AssetDepartment {
+  id: string
+  code: string
+  name: string
+  active: boolean
+}
+
+export interface AssetSupplier {
+  id: string
+  code: string
+  name: string
+  vendor_type: 'supplier' | 'online_shop'
+  contact_name: string | null
+  phone: string | null
+  address: string | null
+  active: boolean
+}
+
 export interface AssetCodeArchive {
   id: string
   asset_id: string | null
@@ -75,6 +101,9 @@ export interface AssetSummaryPayload {
   categories: AssetCategory[]
   locations: AssetRefOption[]
   pics: AssetRefOption[]
+  itemNames: AssetItemName[]
+  departments: AssetDepartment[]
+  suppliers: AssetSupplier[]
   assets: AssetRecord[]
   codeArchives: AssetCodeArchive[]
   nextCodes: Record<string, string>

@@ -2,6 +2,7 @@
 import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  AlertCircle,
   AlertTriangle,
   CheckCircle2,
   Eye,
@@ -12,6 +13,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Settings2,
   ShoppingBag,
   Trash2,
 } from '@lucide/vue'
@@ -24,10 +26,12 @@ import { api, formatCurrency, formatDate, formatNumber, getApiCacheVersion, inva
 import {
   todayIso,
   type AssetCategory,
+  type AssetItemName,
   type AssetProcurement,
   type AssetReceiptRecord,
   type AssetRefOption,
   type AssetSummaryPayload,
+  type AssetSupplier,
 } from '@/lib/asset-helpers'
 import { useToast } from '@/composables/useToast'
 import { useMasterStore } from '@/stores/master'
@@ -45,8 +49,10 @@ let lastCacheVer = -1
 const receipts = ref<AssetReceiptRecord[]>([])
 const procurements = ref<AssetProcurement[]>([])
 const categories = ref<AssetCategory[]>([])
+const itemNames = ref<AssetItemName[]>([])
 const locations = ref<AssetRefOption[]>([])
 const pics = ref<AssetRefOption[]>([])
+const assetSuppliers = ref<AssetSupplier[]>([])
 const nextCodes = ref<Record<string, string>>({})
 
 // Filters
@@ -75,18 +81,15 @@ interface ReceiptLineDraft {
 const form = reactive({
   procurementId: '',
   receivedDate: todayIso(),
+  vendorType: 'supplier' as 'supplier' | 'online_shop',
   supplierId: '',
-  supplierName: '',
   deliveryNoteNumber: '',
   invoiceNumber: '',
   receiverName: '',
   reason: '',
   fundingSource: 'company' as 'company' | 'advanced',
   paymentMethod: 'transfer' as 'cash' | 'transfer',
-  funderName: '',
-  paidNow: false,
-  initialPaidAmount: 0,
-  paymentReferenceNo: '',
+  funderId: '',
   notes: '',
   items: [] as ReceiptLineDraft[],
 })
@@ -118,6 +121,22 @@ const categoryOptions = computed(() =>
     })),
 )
 
+const itemNameOptions = computed(() => {
+  const list = itemNames.value
+    .filter((i) => i.active)
+    .map((i) => ({
+      value: i.name,
+      label: i.name,
+      badge: i.asset_categories ? `${i.asset_categories.prefix} · ${i.asset_categories.name}` : undefined,
+    }))
+  for (const it of form.items) {
+    if (it.name && !list.some((o) => o.value === it.name)) {
+      list.unshift({ value: it.name, label: it.name, badge: undefined })
+    }
+  }
+  return list
+})
+
 const picOptions = computed(() =>
   pics.value.filter((p) => p.active).map((p) => ({ value: p.name, label: p.name })),
 )
@@ -126,15 +145,32 @@ const locationOptions = computed(() =>
   locations.value.filter((l) => l.active).map((l) => ({ value: l.name, label: l.name })),
 )
 
-const supplierOptions = computed(() => [
-  { value: '', label: 'Input manual nama supplier / sumber' },
-  ...master.suppliers.map((s) => ({ value: s.id, label: s.name, badge: s.vendor_type === 'online_shop' ? 'Online' : 'Supplier' })),
-])
+const filteredDirectSuppliers = computed(() => {
+  const byType = assetSuppliers.value.filter(
+    (s) => s.active && (s.vendor_type || 'supplier') === form.vendorType,
+  )
+  return byType.length ? byType : assetSuppliers.value.filter((s) => s.active)
+})
 
-watch(() => form.supplierId, (sid) => {
-  if (!sid) return
-  const s = master.suppliers.find((x) => x.id === sid)
-  if (s) form.supplierName = s.name
+const supplierSelectOptions = computed(() =>
+  filteredDirectSuppliers.value.map((s) => ({
+    value: s.id,
+    label: s.name,
+    sublabel: s.contact_name || s.address || undefined,
+    badge: s.code,
+  })),
+)
+
+const funderOptions = computed(() =>
+  master.funders.map((f) => ({ value: f.id, label: f.name, sublabel: f.notes || undefined })),
+)
+
+watch(() => form.vendorType, () => {
+  if (receiptMode.value !== 'direct') return
+  const list = filteredDirectSuppliers.value
+  if (!list.some((s) => s.id === form.supplierId)) {
+    form.supplierId = list[0]?.id || ''
+  }
 })
 
 watch(() => form.procurementId, (pid) => {
@@ -142,11 +178,10 @@ watch(() => form.procurementId, (pid) => {
   const proc = procurements.value.find((p) => p.id === pid)
   if (!proc) return
   form.supplierId = proc.supplier_id || ''
-  form.supplierName = proc.supplier_name
   form.reason = proc.reason
   form.fundingSource = proc.funding_source
   form.paymentMethod = proc.payment_method
-  form.funderName = proc.funder_name || ''
+  form.funderId = proc.funder_id || ''
   const defaultPic = pics.value.find((p) => p.active)?.name || ''
   const defaultLoc = locations.value.find((l) => l.active)?.name || ''
   form.items = proc.items
@@ -155,7 +190,7 @@ watch(() => form.procurementId, (pid) => {
       procurementItemId: it.id,
       categoryId: it.category_id,
       name: it.name,
-      brandType: it.brand_type || '',
+      brandType: (it.brand_type || '').toUpperCase(),
       quantity: it.ordered_quantity - it.received_quantity,
       maxRemaining: it.ordered_quantity - it.received_quantity,
       unitPrice: Number(it.unit_price || 0),
@@ -168,6 +203,16 @@ watch(() => form.procurementId, (pid) => {
 watch([sourceFilter, search], () => {
   page.value = 1
 })
+
+function onDirectItemNamePicked(idx: number, pickedName: string) {
+  const line = form.items[idx]
+  if (!line) return
+  line.name = pickedName
+  const meta = itemNames.value.find((i) => i.name === pickedName)
+  if (meta?.category_id) {
+    line.categoryId = meta.category_id
+  }
+}
 
 const filteredReceipts = computed(() => {
   const q = search.value.trim().toLowerCase()
@@ -224,8 +269,10 @@ async function load(force = false) {
     receipts.value = rcvRes.data || []
     procurements.value = procRes.data || []
     categories.value = sumRes.data.categories || []
+    itemNames.value = sumRes.data.itemNames || []
     locations.value = sumRes.data.locations || []
     pics.value = sumRes.data.pics || []
+    assetSuppliers.value = sumRes.data.suppliers || []
     nextCodes.value = sumRes.data.nextCodes || {}
     lastCacheVer = getApiCacheVersion()
 
@@ -247,10 +294,11 @@ onMounted(() => void load(true))
 onActivated(() => void load(false))
 
 function addDirectLine() {
+  const defaultItem = itemNames.value.find((i) => i.active)
   form.items.push({
     procurementItemId: null,
-    categoryId: categories.value.find((c) => c.active)?.id || categories.value[0]?.id || '',
-    name: '',
+    categoryId: defaultItem?.category_id || categories.value.find((c) => c.active)?.id || categories.value[0]?.id || '',
+    name: defaultItem?.name || '',
     brandType: '',
     quantity: 1,
     maxRemaining: null,
@@ -265,18 +313,16 @@ function openCreateModal(mode: 'procurement' | 'direct', preselectProcId?: strin
   receiptMode.value = mode
   form.receivedDate = todayIso()
   form.procurementId = ''
-  form.supplierId = ''
-  form.supplierName = ''
+  form.vendorType = 'supplier'
+  const firstSup = assetSuppliers.value.find((s) => s.active && (s.vendor_type || 'supplier') === 'supplier') || assetSuppliers.value[0]
+  form.supplierId = firstSup?.id || ''
   form.deliveryNoteNumber = ''
   form.invoiceNumber = ''
   form.receiverName = pics.value.find((p) => p.active)?.name || 'Petugas Aset'
   form.reason = ''
   form.fundingSource = 'company'
   form.paymentMethod = 'transfer'
-  form.funderName = ''
-  form.paidNow = false
-  form.initialPaidAmount = 0
-  form.paymentReferenceNo = ''
+  form.funderId = master.funders[0]?.id || ''
   form.notes = ''
   form.items = []
 
@@ -296,6 +342,8 @@ function switchModalMode(mode: 'procurement' | 'direct') {
     form.procurementId = openProcurements.value[0]?.id || ''
   } else {
     form.procurementId = ''
+    const firstSup = filteredDirectSuppliers.value[0]
+    form.supplierId = firstSup?.id || ''
     addDirectLine()
   }
 }
@@ -305,33 +353,44 @@ async function submit() {
     toast.error('Pilih dokumen pengadaan aset terlebih dahulu.')
     return
   }
-  if (!form.items.length || form.items.some((it) => !it.categoryId || !it.name.trim() || !it.pic || !it.location)) {
-    toast.error('Lengkapi kategori, nama barang, PIC, dan lokasi pada semua item.')
+  const chosenSup = receiptMode.value === 'direct' ? assetSuppliers.value.find((s) => s.id === form.supplierId) : null
+  if (receiptMode.value === 'direct' && !chosenSup) {
+    toast.error('Pilih Supplier / Toko Online terlebih dahulu (tambah di Pengaturan Aset jika belum ada).')
     return
   }
+  if (!form.items.length || form.items.some((it) => !it.categoryId || !it.name.trim() || !it.pic || !it.location)) {
+    toast.error('Lengkapi nama barang, kategori, PIC, dan lokasi pada semua item.')
+    return
+  }
+  const chosenFunder = form.fundingSource === 'advanced' ? master.funders.find((f) => f.id === form.funderId) : null
+  if (receiptMode.value === 'direct' && form.fundingSource === 'advanced' && !chosenFunder) {
+    toast.error('Pilih pihak penalang terlebih dahulu.')
+    return
+  }
+
   saving.value = true
   try {
     const payload = {
       procurementId: receiptMode.value === 'procurement' ? form.procurementId : null,
       receivedDate: form.receivedDate,
-      supplierId: form.supplierId || null,
-      supplierName: form.supplierName.trim() || null,
+      supplierId: chosenSup?.id || null,
+      supplierName: chosenSup?.name || null,
       deliveryNoteNumber: form.deliveryNoteNumber.trim() || null,
       invoiceNumber: form.invoiceNumber.trim() || null,
       receiverName: form.receiverName.trim(),
       reason: form.reason.trim() || null,
       fundingSource: form.fundingSource,
       paymentMethod: form.paymentMethod,
-      funderName: form.fundingSource === 'advanced' ? (form.funderName.trim() || null) : null,
-      paidNow: form.paidNow,
-      initialPaidAmount: form.paidNow ? Number(form.initialPaidAmount || formTotalValue.value) : 0,
-      paymentReferenceNo: form.paymentReferenceNo.trim() || null,
+      funderId: chosenFunder?.id || null,
+      funderName: chosenFunder?.name || null,
+      paidNow: false,
+      initialPaidAmount: 0,
       notes: form.notes.trim() || null,
       items: form.items.map((it) => ({
         procurementItemId: it.procurementItemId,
         categoryId: it.categoryId,
         name: it.name.trim(),
-        brandType: it.brandType.trim() || null,
+        brandType: it.brandType.trim().toUpperCase() || null,
         quantity: Number(it.quantity || 1),
         unitPrice: Number(it.unitPrice || 0),
         pic: it.pic.trim(),
@@ -416,7 +475,7 @@ async function removeReceipt(row: AssetReceiptRecord) {
       <StatCard
         label="Masuk Langsung (Non-PO)"
         :value="`${formatNumber(stats.directCount)} batch`"
-        hint="Tanpa dokumen pengadaan"
+        hint="Otomatis masuk History Pembayaran"
         :icon="CheckCircle2"
         clickable
         @click="sourceFilter = 'direct'"
@@ -466,7 +525,7 @@ async function removeReceipt(row: AssetReceiptRecord) {
               <th>Sumber &amp; Supplier</th>
               <th>Kode Unit Terbit</th>
               <th>Penerima</th>
-              <th>Nilai &amp; Bayar Awal</th>
+              <th>Nilai &amp; Dana</th>
               <th />
             </tr>
           </thead>
@@ -496,7 +555,8 @@ async function removeReceipt(row: AssetReceiptRecord) {
               <td style="white-space:nowrap;">
                 <strong>{{ formatCurrency(r.total_value) }}</strong>
                 <div class="table-sub">
-                  {{ r.initial_paid_amount > 0 ? `Bayar awal ${formatCurrency(r.initial_paid_amount)}` : 'Belum ada bayar awal' }}
+                  {{ r.funding_source === 'advanced' ? `Talangan (${r.funder_name || '-'})` : 'Kas Perusahaan' }}
+                  · {{ r.payment_method === 'cash' ? 'Tunai' : 'Transfer' }}
                 </div>
               </td>
               <td>
@@ -552,7 +612,7 @@ async function removeReceipt(row: AssetReceiptRecord) {
             <PackagePlus :size="15" aria-hidden="true" />
             <div>
               <strong>Masuk Langsung (Tanpa Pengadaan)</strong>
-              <small>Pembelian langsung / hibah / aset lama</small>
+              <small>Pembelian langsung / toko online / hibah</small>
             </div>
           </button>
         </div>
@@ -585,27 +645,78 @@ async function removeReceipt(row: AssetReceiptRecord) {
           </label>
         </div>
 
-        <div v-if="receiptMode === 'direct'" class="form-grid-3">
-          <div class="field">
-            <span>Pilih Supplier (Opsional)</span>
-            <ModernSelect v-model="form.supplierId" :options="supplierOptions" searchable />
+        <template v-if="receiptMode === 'direct'">
+          <div class="form-grid-2">
+            <div class="field">
+              <span>Jenis Vendor *</span>
+              <ModernSelect
+                v-model="form.vendorType"
+                :options="[
+                  { value: 'supplier', label: 'Supplier Resmi Aset' },
+                  { value: 'online_shop', label: 'Toko Online Aset' },
+                ]"
+              />
+            </div>
+            <div class="field">
+              <div class="field-label-row">
+                <span>{{ form.vendorType === 'online_shop' ? 'Nama Toko Online *' : 'Nama Supplier *' }}</span>
+                <button
+                  type="button"
+                  class="inline-link-btn"
+                  @click="() => { showModal = false; router.push({ name: 'assets-settings', query: { tab: form.vendorType === 'online_shop' ? 'online_shops' : 'suppliers' } }) }"
+                >
+                  <Settings2 :size="12" aria-hidden="true" /> Atur {{ form.vendorType === 'online_shop' ? 'Toko Online' : 'Supplier' }}
+                </button>
+              </div>
+              <ModernSelect
+                v-model="form.supplierId"
+                :options="supplierSelectOptions"
+                :placeholder="form.vendorType === 'online_shop' ? 'Pilih toko online...' : 'Pilih supplier resmi...'"
+                searchable
+                required
+              />
+            </div>
           </div>
-          <label class="field">
-            <span>Nama Supplier / Sumber</span>
-            <input v-model="form.supplierName" placeholder="Contoh: Pembelian Toko / Hibah" />
-          </label>
-          <label class="field">
-            <span>Alasan / Keterangan Masuk</span>
-            <input v-model="form.reason" placeholder="Contoh: Pembelian darurat operasional" />
-          </label>
-        </div>
+
+          <div class="form-grid-3">
+            <div class="field">
+              <span>Sumber Dana</span>
+              <ModernSelect
+                v-model="form.fundingSource"
+                :options="[
+                  { value: 'company', label: 'Dana Perusahaan' },
+                  { value: 'advanced', label: 'Talangan (Reimbursement)' },
+                ]"
+              />
+            </div>
+            <div class="field">
+              <span>Metode Pembayaran</span>
+              <ModernSelect
+                v-model="form.paymentMethod"
+                :options="[
+                  { value: 'transfer', label: 'Transfer Bank' },
+                  { value: 'cash', label: 'Tunai / Kas' },
+                ]"
+              />
+            </div>
+            <label class="field">
+              <span>Keperluan / Alasan Masuk</span>
+              <input v-model="form.reason" placeholder="Contoh: Pembelian langsung operasional" />
+            </label>
+          </div>
+
+          <div v-if="form.fundingSource === 'advanced'" class="field">
+            <span>Pihak Penalang *</span>
+            <ModernSelect v-model="form.funderId" :options="funderOptions" placeholder="Pilih pihak penalang..." searchable required />
+          </div>
+        </template>
 
         <!-- Units to Receive -->
         <div class="workflow-lines-block">
           <div class="workflow-lines-head">
             <div>
               <strong>Daftar Unit Aset yang Diterima ({{ formTotalUnits }} unit)</strong>
-              <small>Jumlah lebih dari 1 akan otomatis menerbitkan beberapa kode unit berurutan (misal B-002, B-003).</small>
+              <small>Pilih Nama Barang &amp; Lokasi dari Pengaturan Aset. Jumlah lebih dari 1 otomatis menerbitkan kode berurutan.</small>
             </div>
             <button v-if="receiptMode === 'direct'" type="button" class="secondary-button xs" @click="addDirectLine">
               <Plus :size="14" aria-hidden="true" /> Tambah Barang
@@ -619,16 +730,32 @@ async function removeReceipt(row: AssetReceiptRecord) {
           <div v-for="(it, idx) in form.items" :key="idx" class="workflow-line-card">
             <div class="form-grid-3">
               <div class="field">
+                <span>Nama Barang *</span>
+                <ModernSelect
+                  :model-value="it.name"
+                  :options="itemNameOptions"
+                  :disabled="receiptMode === 'procurement'"
+                  placeholder="Pilih nama barang..."
+                  searchable
+                  required
+                  @update:model-value="onDirectItemNamePicked(idx, String($event || ''))"
+                />
+              </div>
+              <div class="field">
                 <span>Kategori *</span>
                 <ModernSelect v-model="it.categoryId" :options="categoryOptions" :disabled="receiptMode === 'procurement'" searchable required />
               </div>
               <label class="field">
-                <span>Nama Barang *</span>
-                <input v-model="it.name" required placeholder="Contoh: Laptop / Mobil Box" />
-              </label>
-              <label class="field">
-                <span>Merk / Tipe</span>
-                <input v-model="it.brandType" placeholder="Opsional" />
+                <span>Merk / Tipe (HURUF KAPITAL)</span>
+                <input
+                  v-model="it.brandType"
+                  placeholder="CONTOH: HONDA VARIO 160"
+                  style="text-transform:uppercase;"
+                  @input="it.brandType = it.brandType.toUpperCase()"
+                />
+                <small class="caps-alert-hint">
+                  <AlertCircle :size="12" aria-hidden="true" /> Wajib menggunakan HURUF KAPITAL.
+                </small>
               </label>
             </div>
             <div class="form-grid-4">
@@ -671,38 +798,6 @@ async function removeReceipt(row: AssetReceiptRecord) {
             <strong>{{ formatCurrency(formTotalValue) }}</strong>
           </div>
         </div>
-
-        <!-- Optional immediate payment recording -->
-        <div class="payment-inline-box">
-          <label class="checkbox-inline-row">
-            <input v-model="form.paidNow" type="checkbox" />
-            <span>
-              <strong>Sekaligus catat pembayaran awal ke History Pembayaran Per Unit</strong>
-              <small>Jika dicentang, pembayaran akan otomatis tercatat pada masing-masing unit aset yang terbit.</small>
-            </span>
-          </label>
-          <div v-if="form.paidNow" class="form-grid-3" style="margin-top:10px;">
-            <label class="field">
-              <span>Nominal Dibayar Sekarang (Rp)</span>
-              <CurrencyInput v-model="form.initialPaidAmount" :placeholder="String(formTotalValue)" />
-              <small class="field-hint">Isi 0 untuk otomatis bayar lunas ({{ formatCurrency(formTotalValue) }}).</small>
-            </label>
-            <div class="field">
-              <span>Metode Pembayaran</span>
-              <ModernSelect
-                v-model="form.paymentMethod"
-                :options="[
-                  { value: 'transfer', label: 'Transfer Bank' },
-                  { value: 'cash', label: 'Tunai / Kas' },
-                ]"
-              />
-            </div>
-            <label class="field">
-              <span>No. Referensi / Bukti Bayar</span>
-              <input v-model="form.paymentReferenceNo" placeholder="Contoh: TRF-2026-001" />
-            </label>
-          </div>
-        </div>
       </form>
 
       <template #footer>
@@ -735,8 +830,8 @@ async function removeReceipt(row: AssetReceiptRecord) {
             <strong>{{ detailRow.supplier_name || '-' }} · {{ detailRow.receiver_name }}</strong>
           </div>
           <div class="asset-info-cell">
-            <small>Total Nilai &amp; Bayar Awal</small>
-            <strong>{{ formatCurrency(detailRow.total_value) }} (Bayar: {{ formatCurrency(detailRow.initial_paid_amount) }})</strong>
+            <small>Total Nilai &amp; Dana</small>
+            <strong>{{ formatCurrency(detailRow.total_value) }} ({{ detailRow.funding_source === 'advanced' ? 'Talangan' : 'Kas Perusahaan' }})</strong>
           </div>
         </div>
 

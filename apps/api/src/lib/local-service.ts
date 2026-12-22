@@ -2,8 +2,10 @@ import type {
   AssetAuditResult,
   AssetCategoryInput,
   AssetCodeArchiveReason,
+  AssetDepartmentInput,
   AssetExitInput,
   AssetInput,
+  AssetItemNameInput,
   AssetLocationInput,
   AssetPaymentInput,
   AssetPicInput,
@@ -11,6 +13,7 @@ import type {
   AssetReceiptInput,
   AssetStatus,
   AssetStocktakeCreateInput,
+  AssetSupplierInput,
   CategoryInput,
   ConditionTransferInput,
   DepartmentInput,
@@ -86,6 +89,17 @@ interface LocalState {
   }>
   asset_pics: Array<{
     id: string; name: string; active: boolean; created_at: string; updated_at: string
+  }>
+  asset_item_names: Array<{
+    id: string; category_id: string | null; name: string; active: boolean; created_at: string; updated_at: string
+  }>
+  asset_departments: Array<{
+    id: string; code: string; name: string; active: boolean; created_at: string; updated_at: string
+  }>
+  asset_suppliers: Array<{
+    id: string; code: string; name: string; vendor_type: 'supplier' | 'online_shop';
+    contact_name: string | null; phone: string | null; address: string | null;
+    active: boolean; created_at: string; updated_at: string
   }>
   assets: Array<{
     id: string; category_id: string; code: string; sequence_no: number; name: string; brand_type: string | null;
@@ -172,7 +186,71 @@ function createDefaultAssetPics() {
   }))
 }
 
+function createDefaultAssetDepartments() {
+  const now = new Date().toISOString()
+  return [
+    { code: 'OPS', name: 'Operasional Produksi' },
+    { code: 'HSE', name: 'K3 & Keselamatan Kerja' },
+    { code: 'MTC', name: 'Maintenance & Teknik' },
+    { code: 'LOG', name: 'Logistik & Gudang' },
+    { code: 'ENG', name: 'Engineering & Proyek' },
+  ].map((d) => ({
+    id: crypto.randomUUID(),
+    code: d.code,
+    name: d.name,
+    active: true,
+    created_at: now,
+    updated_at: now,
+  }))
+}
+
+function createDefaultAssetSuppliers() {
+  const now = new Date().toISOString()
+  return [
+    { code: 'ASUP-01', name: 'PT Graha Teknologi Nusantara', vendor_type: 'supplier' as const, contact_name: 'Andi Pratama', phone: '0812-3000-1100', address: 'Jakarta Pusat' },
+    { code: 'ASUP-02', name: 'CV Sentosa Furnitur & Kantor', vendor_type: 'supplier' as const, contact_name: 'Siti Rahma', phone: '0813-4000-2200', address: 'Bekasi Barat' },
+    { code: 'ASUP-03', name: 'PT Armada Niaga Sejahtera', vendor_type: 'supplier' as const, contact_name: 'Hendra Kusuma', phone: '0811-5000-3300', address: 'Jakarta Utara' },
+    { code: 'AOL-01', name: 'Tokopedia (Official Asset Store)', vendor_type: 'online_shop' as const, contact_name: 'CS Tokopedia', phone: null, address: 'https://www.tokopedia.com' },
+    { code: 'AOL-02', name: 'Shopee (Corporate Electronics)', vendor_type: 'online_shop' as const, contact_name: 'CS Shopee', phone: null, address: 'https://shopee.co.id' },
+    { code: 'AOL-03', name: 'Blibli (Business Flagship)', vendor_type: 'online_shop' as const, contact_name: 'CS Blibli', phone: null, address: 'https://www.blibli.com' },
+  ].map((s) => ({
+    id: crypto.randomUUID(),
+    ...s,
+    active: true,
+    created_at: now,
+    updated_at: now,
+  }))
+}
+
+function createDefaultAssetItemNames(categories: Array<{ id: string; prefix: string }>) {
+  const now = new Date().toISOString()
+  const catByPrefix = new Map(categories.map((c) => [c.prefix.toUpperCase(), c.id]))
+  const presets: Array<[string, string]> = [
+    ['AC Split', 'A'],
+    ['Televisi / Smart TV', 'A'],
+    ['Proyektor', 'A'],
+    ['Laptop Kerja', 'B'],
+    ['Komputer Desktop / PC', 'B'],
+    ['Printer & Scanner', 'B'],
+    ['Meja Kerja', 'C'],
+    ['Kursi Kantor', 'C'],
+    ['Lemari Arsip', 'C'],
+    ['Genset / Mesin Peralatan', 'D'],
+    ['Mobil Operasional', 'E'],
+    ['Motor Operasional', 'E'],
+  ]
+  return presets.map(([name, pfx]) => ({
+    id: crypto.randomUUID(),
+    category_id: catByPrefix.get(pfx) ?? null,
+    name,
+    active: true,
+    created_at: now,
+    updated_at: now,
+  }))
+}
+
 function createInitialState(): LocalState {
+  const defaultCats = createDefaultAssetCategories()
   return {
     seq: { opening: 0, procurement: 0, po: 0, purchase: 0, issuance: 0, return: 0, stocktake: 0, movement: 0 },
     idempotency: {},
@@ -193,9 +271,12 @@ function createInitialState(): LocalState {
     issuances: [],
     returns: [],
     stocktakes: [],
-    asset_categories: createDefaultAssetCategories(),
+    asset_categories: defaultCats,
     asset_locations: createDefaultAssetLocations(),
     asset_pics: createDefaultAssetPics(),
+    asset_item_names: createDefaultAssetItemNames(defaultCats),
+    asset_departments: createDefaultAssetDepartments(),
+    asset_suppliers: createDefaultAssetSuppliers(),
     assets: [],
     asset_code_archives: [],
     asset_procurements: [],
@@ -222,6 +303,17 @@ export class LocalInventoryService implements InventoryService {
       }
       if (!Array.isArray(s.asset_pics) || s.asset_pics.length === 0) {
         s.asset_pics = createDefaultAssetPics()
+      }
+      if (!Array.isArray(s.asset_item_names) || s.asset_item_names.length === 0) {
+        s.asset_item_names = createDefaultAssetItemNames(s.asset_categories)
+      }
+      if (!Array.isArray(s.asset_departments) || s.asset_departments.length === 0) {
+        s.asset_departments = s.departments.length
+          ? s.departments.map((d) => ({ id: crypto.randomUUID(), code: d.code, name: d.name, active: d.active, created_at: d.created_at, updated_at: d.created_at }))
+          : createDefaultAssetDepartments()
+      }
+      if (!Array.isArray(s.asset_suppliers) || s.asset_suppliers.length === 0) {
+        s.asset_suppliers = createDefaultAssetSuppliers()
       }
       if (!Array.isArray(s.assets)) s.assets = []
       if (!Array.isArray(s.asset_code_archives)) s.asset_code_archives = []
@@ -2254,6 +2346,14 @@ export class LocalInventoryService implements InventoryService {
     const categories = [...state.asset_categories].sort((a, b) => a.prefix.localeCompare(b.prefix))
     const locations = [...state.asset_locations].sort((a, b) => a.name.localeCompare(b.name))
     const pics = [...state.asset_pics].sort((a, b) => a.name.localeCompare(b.name))
+    const itemNames = [...state.asset_item_names]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((it) => {
+        const cat = it.category_id ? state.asset_categories.find((c) => c.id === it.category_id) : null
+        return { ...it, asset_categories: cat ? { id: cat.id, prefix: cat.prefix, name: cat.name } : null }
+      })
+    const departments = [...state.asset_departments].sort((a, b) => a.name.localeCompare(b.name))
+    const suppliers = [...state.asset_suppliers].sort((a, b) => a.name.localeCompare(b.name))
     const assets = [...state.assets]
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
       .map((a) => this.enrichAsset(state, a))
@@ -2328,14 +2428,27 @@ export class LocalInventoryService implements InventoryService {
     const totalSoldValue = state.assets
       .filter((a) => a.status === 'sold')
       .reduce((sum, a) => sum + Number(a.exit_value || 0), 0)
-    const totalPaidValue = state.asset_payments.reduce((sum, p) => sum + Number(p.amount || 0), 0)
-    const totalUnpaidValue = assets.reduce((sum, a) => sum + Number(a.remaining_amount || 0), 0)
+    // Total nominal history pembayaran (selaras Inventory: PO aktif/selesai + Barang Masuk Langsung Non-PO)
+    const poNominal = state.asset_procurements
+      .filter((p) => p.status !== 'cancelled')
+      .reduce((sum, p) => sum + Number(p.total_amount || 0), 0)
+    const directReceiptNominal = state.asset_receipts
+      .filter((r) => !r.procurement_id)
+      .reduce((sum, r) => sum + Number(r.total_value || 0), 0)
+    const directAssetNominal = state.assets
+      .filter((a) => !a.procurement_id && !a.receipt_id)
+      .reduce((sum, a) => sum + Number(a.purchase_value || 0), 0)
+    const totalPaidValue = poNominal + directReceiptNominal + directAssetNominal
+    const totalUnpaidValue = 0
     const activeProcurements = state.asset_procurements.filter((p) => p.status === 'ordered' || p.status === 'partial').length
 
     return {
       categories,
       locations,
       pics,
+      itemNames,
+      departments,
+      suppliers,
       assets,
       codeArchives,
       nextCodes,
@@ -2504,6 +2617,150 @@ export class LocalInventoryService implements InventoryService {
     await this.save(state)
   }
 
+  async saveAssetItemName(id: string | null, input: AssetItemNameInput) {
+    const state = await this.load()
+    const name = input.name.trim()
+    const now = new Date().toISOString()
+    if (state.asset_item_names.some((i) => i.id !== id && i.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error(`Nama barang aset "${name}" sudah ada.`)
+    }
+    if (id) {
+      const row = state.asset_item_names.find((i) => i.id === id)
+      if (!row) throw new Error('Nama barang aset tidak ditemukan.')
+      row.name = name
+      row.category_id = input.categoryId || null
+      row.active = input.active ?? true
+      row.updated_at = now
+      await this.save(state)
+      return row
+    }
+    const row = {
+      id: crypto.randomUUID(),
+      category_id: input.categoryId || null,
+      name,
+      active: input.active ?? true,
+      created_at: now,
+      updated_at: now,
+    }
+    state.asset_item_names.push(row)
+    await this.save(state)
+    return row
+  }
+
+  async deleteAssetItemName(id: string) {
+    const state = await this.load()
+    state.asset_item_names = state.asset_item_names.filter((i) => i.id !== id)
+    await this.save(state)
+  }
+
+  async saveAssetDepartment(id: string | null, input: AssetDepartmentInput) {
+    const state = await this.load()
+    const name = input.name.trim()
+    const now = new Date().toISOString()
+    if (state.asset_departments.some((d) => d.id !== id && d.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error(`Departemen "${name}" sudah ada.`)
+    }
+    const rawCode = (input.code || '').trim().toUpperCase()
+    const code = rawCode || name.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || `DPT${state.asset_departments.length + 1}`
+    if (id) {
+      const row = state.asset_departments.find((d) => d.id === id)
+      if (!row) throw new Error('Departemen aset tidak ditemukan.')
+      const oldName = row.name
+      row.code = rawCode || row.code
+      row.name = name
+      row.active = input.active ?? true
+      row.updated_at = now
+      if (oldName !== name) {
+        for (const p of state.asset_procurements) {
+          if (p.department_name === oldName) p.department_name = name
+        }
+      }
+      await this.save(state)
+      return row
+    }
+    let uniqueCode = code
+    let idx = 1
+    while (state.asset_departments.some((d) => d.code.toUpperCase() === uniqueCode)) {
+      idx += 1
+      uniqueCode = `${code}${idx}`
+    }
+    const row = { id: crypto.randomUUID(), code: uniqueCode, name, active: input.active ?? true, created_at: now, updated_at: now }
+    state.asset_departments.push(row)
+    await this.save(state)
+    return row
+  }
+
+  async deleteAssetDepartment(id: string) {
+    const state = await this.load()
+    state.asset_departments = state.asset_departments.filter((d) => d.id !== id)
+    await this.save(state)
+  }
+
+  async saveAssetSupplier(id: string | null, input: AssetSupplierInput) {
+    const state = await this.load()
+    const name = input.name.trim()
+    const vendorType = input.vendorType || 'supplier'
+    const now = new Date().toISOString()
+    if (state.asset_suppliers.some((s) => s.id !== id && s.vendor_type === vendorType && s.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error(`${vendorType === 'online_shop' ? 'Toko online' : 'Supplier'} "${name}" sudah ada.`)
+    }
+    const rawCode = (input.code || '').trim()
+    if (id) {
+      const row = state.asset_suppliers.find((s) => s.id === id)
+      if (!row) throw new Error('Supplier / Toko aset tidak ditemukan.')
+      const oldName = row.name
+      row.code = rawCode || row.code
+      row.name = name
+      row.vendor_type = vendorType
+      row.contact_name = input.contactName?.trim() || null
+      row.phone = input.phone?.trim() || null
+      row.address = input.address?.trim() || null
+      row.active = input.active ?? true
+      row.updated_at = now
+      if (oldName !== name) {
+        for (const p of state.asset_procurements) {
+          if (p.supplier_id === id || p.supplier_name === oldName) p.supplier_name = name
+        }
+        for (const r of state.asset_receipts) {
+          if (r.supplier_id === id || r.supplier_name === oldName) r.supplier_name = name
+        }
+        for (const a of state.assets) {
+          if (a.supplier_name === oldName) a.supplier_name = name
+        }
+      }
+      await this.save(state)
+      return row
+    }
+    const prefix = vendorType === 'online_shop' ? 'AOL' : 'ASUP'
+    let seq = state.asset_suppliers.filter((s) => s.vendor_type === vendorType).length + 1
+    let code = rawCode || `${prefix}-${String(seq).padStart(2, '0')}`
+    while (state.asset_suppliers.some((s) => s.code.toLowerCase() === code.toLowerCase())) {
+      seq += 1
+      code = `${prefix}-${String(seq).padStart(2, '0')}`
+    }
+    const row = {
+      id: crypto.randomUUID(),
+      code,
+      name,
+      vendor_type: vendorType,
+      contact_name: input.contactName?.trim() || null,
+      phone: input.phone?.trim() || null,
+      address: input.address?.trim() || null,
+      active: input.active ?? true,
+      created_at: now,
+      updated_at: now,
+    }
+    state.asset_suppliers.push(row)
+    await this.save(state)
+    return row
+  }
+
+  async deleteAssetSupplier(id: string) {
+    const state = await this.load()
+    state.asset_suppliers = state.asset_suppliers.filter((s) => s.id !== id)
+    await this.save(state)
+  }
+
   async saveAsset(id: string | null, input: AssetInput) {
     const state = await this.load()
     const cat = state.asset_categories.find((c) => c.id === input.categoryId)
@@ -2532,7 +2789,7 @@ export class LocalInventoryService implements InventoryService {
         existing.code = next.code
       }
       existing.name = input.name.trim()
-      existing.brand_type = input.brandType?.trim() || null
+      existing.brand_type = input.brandType?.trim().toUpperCase() || null
       existing.pic = input.pic.trim()
       existing.location = input.location.trim()
       existing.entry_date = entryDate
@@ -2554,7 +2811,7 @@ export class LocalInventoryService implements InventoryService {
       code: next.code,
       sequence_no: next.seq,
       name: input.name.trim(),
-      brand_type: input.brandType?.trim() || null,
+      brand_type: input.brandType?.trim().toUpperCase() || null,
       pic: input.pic.trim(),
       location: input.location.trim(),
       entry_date: entryDate,
@@ -2691,7 +2948,7 @@ export class LocalInventoryService implements InventoryService {
         procurement_id: procId,
         category_id: it.categoryId,
         name: it.name.trim(),
-        brand_type: it.brandType?.trim() || null,
+        brand_type: it.brandType?.trim().toUpperCase() || null,
         ordered_quantity: Number(it.orderedQuantity),
         received_quantity: 0,
         unit_price: Number(it.unitPrice || 0),
@@ -2750,7 +3007,7 @@ export class LocalInventoryService implements InventoryService {
         procurement_id: proc.id,
         category_id: it.categoryId,
         name: it.name.trim(),
-        brand_type: it.brandType?.trim() || null,
+        brand_type: it.brandType?.trim().toUpperCase() || null,
         ordered_quantity: Number(it.orderedQuantity),
         received_quantity: receivedQty,
         unit_price: Number(it.unitPrice || 0),
@@ -2887,7 +3144,7 @@ export class LocalInventoryService implements InventoryService {
           code: next.code,
           sequence_no: next.seq,
           name: item.name.trim(),
-          brand_type: item.brandType?.trim() || null,
+          brand_type: item.brandType?.trim().toUpperCase() || null,
           pic: item.pic.trim(),
           location: item.location.trim(),
           entry_date: receivedDate,
@@ -2993,6 +3250,42 @@ export class LocalInventoryService implements InventoryService {
       receipt: receiptRow,
       assets: createdUnits.map((u) => this.enrichAsset(state, u)),
     }
+  }
+
+  async updateAssetReceipt(id: string, input: Partial<AssetReceiptInput> & { totalValue?: number }) {
+    const state = await this.load()
+    const r = state.asset_receipts.find((x) => x.id === id)
+    if (!r) throw new Error('Data barang masuk aset tidak ditemukan.')
+    if (input.receivedDate) r.received_date = new Date(input.receivedDate).toISOString().slice(0, 10)
+    if (input.supplierId !== undefined) {
+      r.supplier_id = input.supplierId || null
+      const sup = input.supplierId ? state.asset_suppliers.find((s) => s.id === input.supplierId) : null
+      if (sup) r.supplier_name = sup.name
+    }
+    if (input.supplierName !== undefined && input.supplierName !== null) {
+      r.supplier_name = input.supplierName.trim() || null
+    }
+    if (input.fundingSource) r.funding_source = input.fundingSource
+    if (input.paymentMethod) r.payment_method = input.paymentMethod
+    if (input.funderName !== undefined) r.funder_name = r.funding_source === 'advanced' ? (input.funderName?.trim() || null) : null
+    if (input.reason !== undefined) r.reason = input.reason?.trim() || null
+    if (input.notes !== undefined) r.notes = input.notes?.trim() || null
+    if (input.totalValue !== undefined) {
+      r.total_value = Number(input.totalValue || 0)
+      const linked = state.assets.filter((a) => a.receipt_id === id || r.asset_ids.includes(a.id))
+      if (linked.length === 1) {
+        linked[0]!.purchase_value = r.total_value
+      }
+    }
+    if (r.supplier_name) {
+      for (const a of state.assets) {
+        if (a.receipt_id === id || r.asset_ids.includes(a.id)) {
+          a.supplier_name = r.supplier_name
+        }
+      }
+    }
+    await this.save(state)
+    return r
   }
 
   async deleteAssetReceipt(id: string) {

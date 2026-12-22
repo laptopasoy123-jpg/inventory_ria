@@ -268,6 +268,28 @@ export const assetPicSchema = z.object({
   active: z.boolean().default(true),
 })
 
+export const assetItemNameSchema = z.object({
+  name: z.string().trim().min(2, 'Nama barang aset minimal 2 karakter').max(180),
+  categoryId: z.string().uuid().nullable().optional(),
+  active: z.boolean().default(true),
+})
+
+export const assetDepartmentSchema = z.object({
+  code: z.string().trim().max(30).optional().default(''),
+  name: z.string().trim().min(2, 'Nama departemen minimal 2 karakter').max(120),
+  active: z.boolean().default(true),
+})
+
+export const assetSupplierSchema = z.object({
+  code: z.string().trim().max(80).optional().default(''),
+  name: z.string().trim().min(2, 'Nama supplier atau toko minimal 2 karakter').max(160),
+  vendorType: z.enum(['supplier', 'online_shop']).default('supplier'),
+  contactName: z.string().trim().max(120).nullable().optional(),
+  phone: z.string().trim().max(40).nullable().optional(),
+  address: z.string().trim().max(300).nullable().optional(),
+  active: z.boolean().default(true),
+})
+
 export const assetSchema = z.object({
   categoryId: z.string().uuid('Kategori aset wajib dipilih'),
   name: z.string().trim().min(2, 'Nama barang minimal 2 karakter').max(180),
@@ -391,6 +413,9 @@ export const assetStocktakeCreateSchema = z.object({
 export type AssetCategoryInput = z.infer<typeof assetCategorySchema>
 export type AssetLocationInput = z.infer<typeof assetLocationSchema>
 export type AssetPicInput = z.infer<typeof assetPicSchema>
+export type AssetItemNameInput = z.infer<typeof assetItemNameSchema>
+export type AssetDepartmentInput = z.infer<typeof assetDepartmentSchema>
+export type AssetSupplierInput = z.infer<typeof assetSupplierSchema>
 export type AssetInput = z.infer<typeof assetSchema>
 export type AssetExitInput = z.infer<typeof assetExitSchema>
 export type AssetProcurementInput = z.infer<typeof assetProcurementSchema>

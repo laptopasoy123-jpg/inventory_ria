@@ -21,9 +21,9 @@ import AssetPdfExportModal from '@/components/AssetPdfExportModal.vue'
 import StatCard from '@/components/StatCard.vue'
 import { api, attachmentUrl, formatCurrency, formatDate, formatNumber, getApiCacheVersion, invalidateApiCache } from '@/lib/api'
 import {
-  assetPaymentStatusLabel,
   assetStatusLabel,
-  type AssetPaymentRecord,
+  type AssetProcurement,
+  type AssetReceiptRecord,
   type AssetSummaryPayload,
 } from '@/lib/asset-helpers'
 
@@ -39,6 +39,9 @@ const summary = ref<AssetSummaryPayload>({
   categories: [],
   locations: [],
   pics: [],
+  itemNames: [],
+  departments: [],
+  suppliers: [],
   assets: [],
   codeArchives: [],
   nextCodes: {},
@@ -64,7 +67,8 @@ const summary = ref<AssetSummaryPayload>({
     byLocation: [],
   },
 })
-const payments = ref<AssetPaymentRecord[]>([])
+const procurements = ref<AssetProcurement[]>([])
+const receipts = ref<AssetReceiptRecord[]>([])
 
 const validYear = computed(() => {
   const y = Number(selectedYear.value)
@@ -86,12 +90,14 @@ async function load(force = false) {
   loading.value = true
   error.value = ''
   try {
-    const [sumRes, payRes] = await Promise.all([
+    const [sumRes, procRes, rcvRes] = await Promise.all([
       api<{ data: AssetSummaryPayload }>('/api/assets/summary'),
-      api<{ data: AssetPaymentRecord[] }>('/api/assets/payments').catch(() => ({ data: [] as AssetPaymentRecord[] })),
+      api<{ data: AssetProcurement[] }>('/api/assets/procurements').catch(() => ({ data: [] as AssetProcurement[] })),
+      api<{ data: AssetReceiptRecord[] }>('/api/assets/receipts').catch(() => ({ data: [] as AssetReceiptRecord[] })),
     ])
     summary.value = sumRes.data
-    payments.value = payRes.data || []
+    procurements.value = procRes.data || []
+    receipts.value = rcvRes.data || []
     lastCacheVer = getApiCacheVersion()
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Gagal memuat dashboard aset'
@@ -166,7 +172,7 @@ onActivated(() => void load(false))
         <ClipboardCheck :size="16" aria-hidden="true" /> Stok Opname Unit
       </button>
       <button type="button" class="quick-chip" @click="router.push({ name: 'assets-payments' })">
-        <ReceiptText :size="16" aria-hidden="true" /> Pembayaran Per Unit
+        <ReceiptText :size="16" aria-hidden="true" /> History Pembayaran
       </button>
       <button type="button" class="quick-chip" @click="router.push({ name: 'assets-settings', query: { tab: 'archives' } })">
         <Archive :size="16" aria-hidden="true" /> Arsip Kode ({{ summary.stats.archivedCodesCount || 0 }})
@@ -201,9 +207,9 @@ onActivated(() => void load(false))
         @click="router.push({ name: 'assets-stocktakes' })"
       />
       <StatCard
-        label="Pembayaran Per Unit"
+        label="History Pembayaran Aset"
         :value="formatCurrency(summary.stats.totalPaidValue || 0)"
-        :hint="summary.stats.totalUnpaidValue > 0 ? `Sisa belum dibayar ${formatCurrency(summary.stats.totalUnpaidValue)}` : 'Seluruh unit bernilai sudah lunas'"
+        :hint="`${procurements.filter((p) => p.status !== 'cancelled').length} PO · ${receipts.filter((r) => !r.procurement_id).length} Non-PO tercatat`"
         value-tone="teal"
         :icon="Wallet"
         clickable
@@ -223,7 +229,8 @@ onActivated(() => void load(false))
     <!-- Interactive Charts Module -->
     <AssetInteractiveCharts
       :summary="summary"
-      :payments="payments"
+      :procurements="procurements"
+      :receipts="receipts"
       :year="validYear"
     />
 
@@ -276,8 +283,7 @@ onActivated(() => void load(false))
               <td style="white-space:nowrap;">
                 <strong>{{ formatCurrency(a.purchase_value || 0) }}</strong>
                 <div class="table-sub">
-                  {{ assetPaymentStatusLabel(a.payment_status) }}
-                  <template v-if="Number(a.paid_amount || 0) > 0"> · Bayar {{ formatCurrency(a.paid_amount || 0) }}</template>
+                  {{ a.supplier_name || (a.acquisition_source === 'procurement' ? 'Via PO' : 'Langsung') }}
                 </div>
               </td>
               <td>{{ formatDate(a.entry_date) }}</td>

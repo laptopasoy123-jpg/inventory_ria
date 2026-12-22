@@ -1,13 +1,16 @@
 import type {
   AssetCategoryInput,
+  AssetDepartmentInput,
   AssetExitInput,
   AssetInput,
+  AssetItemNameInput,
   AssetLocationInput,
   AssetPaymentInput,
   AssetPicInput,
   AssetProcurementInput,
   AssetReceiptInput,
   AssetStocktakeCreateInput,
+  AssetSupplierInput,
   CategoryInput,
   ConditionTransferInput,
   DepartmentInput,
@@ -137,6 +140,9 @@ export interface InventoryService {
     categories: Record<string, unknown>[]
     locations: Record<string, unknown>[]
     pics: Record<string, unknown>[]
+    itemNames: Record<string, unknown>[]
+    departments: Record<string, unknown>[]
+    suppliers: Record<string, unknown>[]
     assets: Record<string, unknown>[]
     codeArchives: Record<string, unknown>[]
     nextCodes: Record<string, string>
@@ -187,6 +193,12 @@ export interface InventoryService {
   deleteAssetLocation(id: string): Promise<void>
   saveAssetPic(id: string | null, input: AssetPicInput): Promise<Record<string, unknown>>
   deleteAssetPic(id: string): Promise<void>
+  saveAssetItemName(id: string | null, input: AssetItemNameInput): Promise<Record<string, unknown>>
+  deleteAssetItemName(id: string): Promise<void>
+  saveAssetDepartment(id: string | null, input: AssetDepartmentInput): Promise<Record<string, unknown>>
+  deleteAssetDepartment(id: string): Promise<void>
+  saveAssetSupplier(id: string | null, input: AssetSupplierInput): Promise<Record<string, unknown>>
+  deleteAssetSupplier(id: string): Promise<void>
   saveAsset(id: string | null, input: AssetInput): Promise<Record<string, unknown>>
   deleteAsset(id: string): Promise<void>
   recordAssetExit(id: string, input: AssetExitInput): Promise<Record<string, unknown>>
@@ -202,6 +214,7 @@ export interface InventoryService {
   // Asset Receipts (Barang Masuk Via PO & Langsung Non-PO)
   listAssetReceipts(params?: { search?: string }): Promise<Record<string, unknown>[]>
   createAssetReceipt(input: AssetReceiptInput): Promise<{ receipt: Record<string, unknown>; assets: Record<string, unknown>[] }>
+  updateAssetReceipt(id: string, input: Partial<AssetReceiptInput> & { totalValue?: number }): Promise<Record<string, unknown>>
   deleteAssetReceipt(id: string): Promise<void>
 
   // Asset Payments Per Unit (History Pembayaran Per Unit)

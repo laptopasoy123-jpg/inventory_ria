@@ -2,14 +2,17 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type {
   AssetCategoryInput,
   AssetCodeArchiveReason,
+  AssetDepartmentInput,
   AssetExitInput,
   AssetInput,
+  AssetItemNameInput,
   AssetLocationInput,
   AssetPaymentInput,
   AssetPicInput,
   AssetProcurementInput,
   AssetReceiptInput,
   AssetStocktakeCreateInput,
+  AssetSupplierInput,
   CategoryInput,
   ConditionTransferInput,
   DepartmentInput,
@@ -1741,18 +1744,21 @@ export class SupabaseInventoryService implements InventoryService {
   }
 
   async getAssetSummary() {
-    const [catRes, locRes, picRes, assetRes, archRes, payRes, procRes, rcvRes, soRes] = await Promise.all([
+    const [catRes, locRes, picRes, itemNameRes, deptRes, supRes, assetRes, archRes, payRes, procRes, rcvRes, soRes] = await Promise.all([
       this.db.from('asset_categories').select('*').order('prefix', { ascending: true }),
       this.db.from('asset_locations').select('*').order('name', { ascending: true }),
       this.db.from('asset_pics').select('*').order('name', { ascending: true }),
+      this.db.from('asset_item_names').select('*, asset_categories(id, prefix, name)').order('name', { ascending: true }),
+      this.db.from('asset_departments').select('*').order('name', { ascending: true }),
+      this.db.from('asset_suppliers').select('*').order('name', { ascending: true }),
       this.db
         .from('assets')
         .select('*, asset_categories(id, prefix, name)')
         .order('created_at', { ascending: false }),
       this.db.from('asset_code_archives').select('*').order('archived_at', { ascending: false }),
       this.db.from('asset_payments').select('id, asset_id, amount, paid_at'),
-      this.db.from('asset_procurements').select('id, procurement_no, po_number, status'),
-      this.db.from('asset_receipts').select('id, receipt_no'),
+      this.db.from('asset_procurements').select('id, procurement_no, po_number, status, total_amount'),
+      this.db.from('asset_receipts').select('id, receipt_no, procurement_id, total_value'),
       this.db.from('asset_stocktakes').select('id'),
     ])
     if (catRes.error) throw this.toErr(catRes.error, 'Tabel asset_categories belum tersedia. Jalankan migrasi 202612130001_assets_module.sql di Supabase.')
@@ -1761,6 +1767,9 @@ export class SupabaseInventoryService implements InventoryService {
     const categories = (catRes.data ?? []) as Array<Record<string, unknown>>
     const locations = (locRes.error ? [] : (locRes.data ?? [])) as Array<Record<string, unknown>>
     const pics = (picRes.error ? [] : (picRes.data ?? [])) as Array<Record<string, unknown>>
+    const itemNames = (itemNameRes.error ? [] : (itemNameRes.data ?? [])) as Array<Record<string, unknown>>
+    const departments = (deptRes.error ? [] : (deptRes.data ?? [])) as Array<Record<string, unknown>>
+    const suppliers = (supRes.error ? [] : (supRes.data ?? [])) as Array<Record<string, unknown>>
     const rawAssets = (assetRes.data ?? []) as Array<Record<string, unknown>>
     const rawArchives = (archRes.error ? [] : (archRes.data ?? [])) as Array<Record<string, unknown>>
     const rawPayments = (payRes.error ? [] : (payRes.data ?? [])) as Array<Record<string, unknown>>
@@ -1921,14 +1930,26 @@ export class SupabaseInventoryService implements InventoryService {
     const totalSoldValue = rawAssets
       .filter((a) => a.status === 'sold')
       .reduce((sum, a) => sum + Number(a.exit_value || 0), 0)
-    const totalPaidValue = rawPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0)
-    const totalUnpaidValue = assets.reduce((sum, a) => sum + Number(a.remaining_amount || 0), 0)
+    const poNominal = rawProcs
+      .filter((p) => p.status !== 'cancelled')
+      .reduce((sum, p) => sum + Number(p.total_amount || 0), 0)
+    const directReceiptNominal = rawReceipts
+      .filter((r) => !r.procurement_id)
+      .reduce((sum, r) => sum + Number(r.total_value || 0), 0)
+    const directAssetNominal = rawAssets
+      .filter((a) => !a.procurement_id && !a.receipt_id)
+      .reduce((sum, a) => sum + Number(a.purchase_value || 0), 0)
+    const totalPaidValue = poNominal + directReceiptNominal + directAssetNominal
+    const totalUnpaidValue = 0
     const activeProcurements = rawProcs.filter((p) => p.status === 'ordered' || p.status === 'partial').length
 
     return {
       categories,
       locations,
       pics,
+      itemNames,
+      departments,
+      suppliers,
       assets,
       codeArchives,
       nextCodes,
@@ -2086,6 +2107,127 @@ export class SupabaseInventoryService implements InventoryService {
     if (error) throw this.toErr(error)
   }
 
+  async saveAssetItemName(id: string | null, input: AssetItemNameInput) {
+    const payload = {
+      name: input.name.trim(),
+      category_id: input.categoryId || null,
+      active: input.active ?? true,
+      updated_at: new Date().toISOString(),
+    }
+    if (id) {
+      const { data, error } = await this.db
+        .from('asset_item_names')
+        .update(payload)
+        .eq('id', id)
+        .select('*, asset_categories(id, prefix, name)')
+        .single()
+      if (error) throw this.toErr(error)
+      return data as Record<string, unknown>
+    }
+    const { data, error } = await this.db
+      .from('asset_item_names')
+      .insert(payload)
+      .select('*, asset_categories(id, prefix, name)')
+      .single()
+    if (error) throw this.toErr(error, 'Jalankan migrasi 202612220001_asset_full_workflow.sql di Supabase.')
+    return data as Record<string, unknown>
+  }
+
+  async deleteAssetItemName(id: string) {
+    const { error } = await this.db.from('asset_item_names').delete().eq('id', id)
+    if (error) throw this.toErr(error)
+  }
+
+  async saveAssetDepartment(id: string | null, input: AssetDepartmentInput) {
+    const name = input.name.trim()
+    const rawCode = (input.code || '').trim().toUpperCase()
+    const autoCode = rawCode || name.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || `DPT${Math.floor(10 + Math.random() * 89)}`
+    const now = new Date().toISOString()
+    if (id) {
+      const { data: oldRow } = await this.db.from('asset_departments').select('name, code').eq('id', id).maybeSingle()
+      const { data, error } = await this.db
+        .from('asset_departments')
+        .update({ code: rawCode || oldRow?.code || autoCode, name, active: input.active ?? true, updated_at: now })
+        .eq('id', id)
+        .select('*')
+        .single()
+      if (error) throw this.toErr(error)
+      if (oldRow && oldRow.name !== name) {
+        await this.db.from('asset_procurements').update({ department_name: name }).eq('department_name', oldRow.name)
+      }
+      return data as Record<string, unknown>
+    }
+    const { data, error } = await this.db
+      .from('asset_departments')
+      .insert({ code: autoCode, name, active: input.active ?? true, updated_at: now })
+      .select('*')
+      .single()
+    if (error) throw this.toErr(error, 'Jalankan migrasi 202612220001_asset_full_workflow.sql di Supabase.')
+    return data as Record<string, unknown>
+  }
+
+  async deleteAssetDepartment(id: string) {
+    const { error } = await this.db.from('asset_departments').delete().eq('id', id)
+    if (error) throw this.toErr(error)
+  }
+
+  async saveAssetSupplier(id: string | null, input: AssetSupplierInput) {
+    const name = input.name.trim()
+    const vendorType = input.vendorType || 'supplier'
+    const rawCode = (input.code || '').trim()
+    const now = new Date().toISOString()
+    const prefix = vendorType === 'online_shop' ? 'AOL' : 'ASUP'
+    const autoCode = rawCode || `${prefix}-${Math.floor(100 + Math.random() * 900)}`
+    if (id) {
+      const { data: oldRow } = await this.db.from('asset_suppliers').select('name, code').eq('id', id).maybeSingle()
+      const { data, error } = await this.db
+        .from('asset_suppliers')
+        .update({
+          code: rawCode || oldRow?.code || autoCode,
+          name,
+          vendor_type: vendorType,
+          contact_name: input.contactName?.trim() || null,
+          phone: input.phone?.trim() || null,
+          address: input.address?.trim() || null,
+          active: input.active ?? true,
+          updated_at: now,
+        })
+        .eq('id', id)
+        .select('*')
+        .single()
+      if (error) throw this.toErr(error)
+      if (oldRow && oldRow.name !== name) {
+        await Promise.all([
+          this.db.from('asset_procurements').update({ supplier_name: name }).eq('supplier_name', oldRow.name),
+          this.db.from('asset_receipts').update({ supplier_name: name }).eq('supplier_name', oldRow.name),
+          this.db.from('assets').update({ supplier_name: name }).eq('supplier_name', oldRow.name),
+        ])
+      }
+      return data as Record<string, unknown>
+    }
+    const { data, error } = await this.db
+      .from('asset_suppliers')
+      .insert({
+        code: autoCode,
+        name,
+        vendor_type: vendorType,
+        contact_name: input.contactName?.trim() || null,
+        phone: input.phone?.trim() || null,
+        address: input.address?.trim() || null,
+        active: input.active ?? true,
+        updated_at: now,
+      })
+      .select('*')
+      .single()
+    if (error) throw this.toErr(error, 'Jalankan migrasi 202612220001_asset_full_workflow.sql di Supabase.')
+    return data as Record<string, unknown>
+  }
+
+  async deleteAssetSupplier(id: string) {
+    const { error } = await this.db.from('asset_suppliers').delete().eq('id', id)
+    if (error) throw this.toErr(error)
+  }
+
   async saveAsset(id: string | null, input: AssetInput) {
     const { data: cat, error: catErr } = await this.db
       .from('asset_categories')
@@ -2135,7 +2277,7 @@ export class SupabaseInventoryService implements InventoryService {
         code,
         sequence_no: sequenceNo,
         name: input.name.trim(),
-        brand_type: input.brandType?.trim() || null,
+        brand_type: input.brandType?.trim().toUpperCase() || null,
         pic: input.pic.trim(),
         location: input.location.trim(),
         entry_date: entryDate,
@@ -2168,7 +2310,7 @@ export class SupabaseInventoryService implements InventoryService {
         code: next.code,
         sequence_no: next.seq,
         name: input.name.trim(),
-        brand_type: input.brandType?.trim() || null,
+        brand_type: input.brandType?.trim().toUpperCase() || null,
         pic: input.pic.trim(),
         location: input.location.trim(),
         entry_date: entryDate,
@@ -2337,7 +2479,7 @@ export class SupabaseInventoryService implements InventoryService {
       procurement_id: proc.id,
       category_id: it.categoryId,
       name: it.name.trim(),
-      brand_type: it.brandType?.trim() || null,
+      brand_type: it.brandType?.trim().toUpperCase() || null,
       ordered_quantity: Number(it.orderedQuantity),
       received_quantity: 0,
       unit_price: Number(it.unitPrice || 0),
@@ -2563,7 +2705,7 @@ export class SupabaseInventoryService implements InventoryService {
             code: next.code,
             sequence_no: next.seq,
             name: item.name.trim(),
-            brand_type: item.brandType?.trim() || null,
+            brand_type: item.brandType?.trim().toUpperCase() || null,
             pic: item.pic.trim(),
             location: item.location.trim(),
             entry_date: receivedDate,
@@ -2629,6 +2771,25 @@ export class SupabaseInventoryService implements InventoryService {
 
     if (proc) await this.syncAssetProcurementFinancialsDb(String(proc.id))
     return { receipt: { ...(receipt as Record<string, unknown>), initial_paid_amount: actualInitialPaid }, assets: createdAssets }
+  }
+
+  async updateAssetReceipt(id: string, input: Partial<AssetReceiptInput> & { totalValue?: number }) {
+    const patch: Record<string, unknown> = {}
+    if (input.receivedDate) patch.received_date = new Date(input.receivedDate).toISOString().slice(0, 10)
+    if (input.supplierId !== undefined) patch.supplier_id = input.supplierId || null
+    if (input.supplierName !== undefined) patch.supplier_name = input.supplierName?.trim() || null
+    if (input.fundingSource) patch.funding_source = input.fundingSource
+    if (input.paymentMethod) patch.payment_method = input.paymentMethod
+    if (input.funderName !== undefined) patch.funder_name = input.fundingSource === 'company' ? null : (input.funderName?.trim() || null)
+    if (input.reason !== undefined) patch.reason = input.reason?.trim() || null
+    if (input.notes !== undefined) patch.notes = input.notes?.trim() || null
+    if (input.totalValue !== undefined) patch.total_value = Number(input.totalValue || 0)
+    const { data, error } = await this.db.from('asset_receipts').update(patch).eq('id', id).select('*').single()
+    if (error) throw this.toErr(error)
+    if (typeof patch.supplier_name === 'string' && patch.supplier_name) {
+      await this.db.from('assets').update({ supplier_name: patch.supplier_name }).eq('receipt_id', id)
+    }
+    return data as Record<string, unknown>
   }
 
   async deleteAssetReceipt(id: string) {

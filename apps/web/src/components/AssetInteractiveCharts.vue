@@ -16,14 +16,16 @@ import {
   assetStatusLabel,
   formatShortIdr,
   type AssetCategory,
-  type AssetPaymentRecord,
+  type AssetProcurement,
+  type AssetReceiptRecord,
   type AssetRecord,
   type AssetSummaryPayload,
 } from '@/lib/asset-helpers'
 
 const props = defineProps<{
   summary: AssetSummaryPayload
-  payments: AssetPaymentRecord[]
+  procurements: AssetProcurement[]
+  receipts: AssetReceiptRecord[]
   year: number
 }>()
 
@@ -59,15 +61,13 @@ const scopedAssets = computed(() =>
     : props.summary.assets.filter((a) => a.category_id === selectedCategory.value),
 )
 
-const scopedAssetIds = computed(() => new Set(scopedAssets.value.map((a) => a.id)))
-
 interface MonthlyBucket {
   month: string
   monthIndex: number
   incoming: number
   outgoing: number
   acquisitionValue: number
-  paidValue: number
+  poValue: number
   incomingItems: AssetRecord[]
   outgoingItems: AssetRecord[]
 }
@@ -80,7 +80,7 @@ const monthlySeries = computed<MonthlyBucket[]>(() => {
     incoming: 0,
     outgoing: 0,
     acquisitionValue: 0,
-    paidValue: 0,
+    poValue: 0,
     incomingItems: [],
     outgoingItems: [],
   }))
@@ -105,12 +105,17 @@ const monthlySeries = computed<MonthlyBucket[]>(() => {
     }
   }
 
-  for (const p of props.payments) {
-    if (selectedCategory.value !== 'all' && !scopedAssetIds.value.has(p.asset_id)) continue
-    if (!p.paid_at) continue
-    const d = new Date(p.paid_at)
+  for (const p of props.procurements) {
+    if (p.status === 'cancelled' || !p.procurement_date) continue
+    const d = new Date(p.procurement_date)
     if (!Number.isNaN(d.getTime()) && d.getFullYear() === y) {
-      buckets[d.getMonth()]!.paidValue += Number(p.amount || 0)
+      const matchedVal =
+        selectedCategory.value === 'all'
+          ? Number(p.total_amount || 0)
+          : p.items
+              .filter((it) => it.category_id === selectedCategory.value)
+              .reduce((s, it) => s + Number(it.ordered_quantity || 0) * Number(it.unit_price || 0), 0)
+      buckets[d.getMonth()]!.poValue += matchedVal
     }
   }
 
@@ -135,14 +140,14 @@ const totalsYear = computed(() => {
   let incoming = 0
   let outgoing = 0
   let acquisitionValue = 0
-  let paidValue = 0
+  let poValue = 0
   for (const b of monthlySeries.value) {
     incoming += b.incoming
     outgoing += b.outgoing
     acquisitionValue += b.acquisitionValue
-    paidValue += b.paidValue
+    poValue += b.poValue
   }
-  return { incoming, outgoing, acquisitionValue, paidValue }
+  return { incoming, outgoing, acquisitionValue, poValue }
 })
 
 // SVG Geometry for Interactive 12-Month Chart
@@ -159,7 +164,7 @@ const yMax = computed(() => {
   const vals = monthlySeries.value.flatMap((b) =>
     chartMetric.value === 'units'
       ? [b.incoming, b.outgoing]
-      : [b.acquisitionValue, b.paidValue],
+      : [b.acquisitionValue, b.poValue],
   )
   const rawMax = Math.max(1, ...vals)
   if (chartMetric.value === 'units') {
@@ -200,7 +205,7 @@ const primarySeriesPoints = computed(() =>
 
 const secondarySeriesPoints = computed(() =>
   monthlySeries.value.map((b, idx) => {
-    const val = chartMetric.value === 'units' ? b.outgoing : b.paidValue
+    const val = chartMetric.value === 'units' ? b.outgoing : b.poValue
     return { x: xSlotCenter(idx), y: yPos(val), val, idx }
   }),
 )
@@ -290,12 +295,12 @@ const locationMax = computed(() =>
   ),
 )
 
-// Payment Coverage Ratio
-const paymentCoveragePct = computed(() => {
-  const total = Number(props.summary.stats.totalAssetValue || 0)
-  const paid = Number(props.summary.stats.totalPaidValue || 0)
+// Active Asset Ratio
+const activeAssetPct = computed(() => {
+  const total = Number(props.summary.stats.total || 0)
+  const active = Number(props.summary.stats.active || 0)
   if (total <= 0) return 0
-  return Math.min(100, Math.round((paid / total) * 100))
+  return Math.min(100, Math.round((active / total) * 100))
 })
 </script>
 
@@ -310,7 +315,7 @@ const paymentCoveragePct = computed(() => {
               {{
                 chartMetric === 'units'
                   ? `Arus Unit Aset Masuk & Keluar (${year})`
-                  : `Nilai Perolehan vs Pembayaran Bulanan (${year})`
+                  : `Nilai Aset Masuk vs Pengadaan PO (${year})`
               }}
             </h3>
             <p v-if="chartMetric === 'units'">
@@ -319,8 +324,8 @@ const paymentCoveragePct = computed(() => {
               Klik bulan untuk rincian unit
             </p>
             <p v-else>
-              Perolehan: <strong>{{ formatCurrency(totalsYear.acquisitionValue) }}</strong> ·
-              Terbayar: <strong>{{ formatCurrency(totalsYear.paidValue) }}</strong>
+              Unit Masuk: <strong>{{ formatCurrency(totalsYear.acquisitionValue) }}</strong> ·
+              Pengadaan PO: <strong>{{ formatCurrency(totalsYear.poValue) }}</strong>
             </p>
           </div>
 
@@ -386,7 +391,7 @@ const paymentCoveragePct = computed(() => {
             </span>
             <span>
               <i :class="chartMetric === 'units' ? 'outgoing' : 'paid'" />
-              {{ chartMetric === 'units' ? 'Aset Keluar' : 'Total Terbayar' }}
+              {{ chartMetric === 'units' ? 'Aset Keluar' : 'Nilai Pengadaan (PO)' }}
             </span>
           </div>
 
@@ -405,10 +410,10 @@ const paymentCoveragePct = computed(() => {
             </template>
             <template v-else>
               <span class="chart-live-kv teal">
-                Perolehan: <strong>{{ formatCurrency(activeMonthBucket.acquisitionValue) }}</strong>
+                Unit Masuk: <strong>{{ formatCurrency(activeMonthBucket.acquisitionValue) }}</strong>
               </span>
               <span class="chart-live-kv ink">
-                Terbayar: <strong>{{ formatCurrency(activeMonthBucket.paidValue) }}</strong>
+                Pengadaan PO: <strong>{{ formatCurrency(activeMonthBucket.poValue) }}</strong>
               </span>
             </template>
           </div>
@@ -471,9 +476,9 @@ const paymentCoveragePct = computed(() => {
                 />
                 <rect
                   :x="xSlotCenter(idx) + 2"
-                  :y="yPos(chartMetric === 'units' ? b.outgoing : b.paidValue)"
+                  :y="yPos(chartMetric === 'units' ? b.outgoing : b.poValue)"
                   width="11"
-                  :height="Math.max(2, PAD_T + PLOT_H - yPos(chartMetric === 'units' ? b.outgoing : b.paidValue))"
+                  :height="Math.max(2, PAD_T + PLOT_H - yPos(chartMetric === 'units' ? b.outgoing : b.poValue))"
                   rx="3"
                   :fill="chartMetric === 'units' ? '#e8481c' : '#0c1118'"
                   :opacity="activeMonthIndex === null || activeMonthIndex === idx ? 1 : 0.45"
@@ -575,7 +580,7 @@ const paymentCoveragePct = computed(() => {
               <small>
                 {{ pinnedBucket.incoming }} unit masuk ({{ formatCurrency(pinnedBucket.acquisitionValue) }}) ·
                 {{ pinnedBucket.outgoing }} unit keluar ·
-                Pembayaran masuk {{ formatCurrency(pinnedBucket.paidValue) }}
+                Pengadaan PO {{ formatCurrency(pinnedBucket.poValue) }}
               </small>
             </div>
             <button
@@ -685,22 +690,22 @@ const paymentCoveragePct = computed(() => {
           </div>
         </div>
 
-        <!-- Payment Progress Bar Strip -->
+        <!-- History Pembayaran & Nilai Aset Strip -->
         <button
           type="button"
           class="asset-payment-meter-card"
           @click="router.push({ name: 'assets-payments' })"
         >
           <div class="asset-payment-meter-top">
-            <span><Wallet :size="15" aria-hidden="true" /> Realisasi Pembayaran Unit</span>
-            <strong>{{ paymentCoveragePct }}%</strong>
+            <span><Wallet :size="15" aria-hidden="true" /> History Pembayaran Aset</span>
+            <strong>{{ activeAssetPct }}% aktif</strong>
           </div>
           <div class="asset-hbar-track" style="height:8px;">
-            <span class="asset-hbar-fill active" :style="{ width: `${paymentCoveragePct}%` }" />
+            <span class="asset-hbar-fill active" :style="{ width: `${activeAssetPct}%` }" />
           </div>
           <div class="asset-payment-meter-meta">
-            <span>Terbayar: <strong>{{ formatCurrency(summary.stats.totalPaidValue || 0) }}</strong></span>
-            <span>Sisa: <strong>{{ formatCurrency(summary.stats.totalUnpaidValue || 0) }}</strong></span>
+            <span>Total Tercatat: <strong>{{ formatCurrency(summary.stats.totalPaidValue || 0) }}</strong></span>
+            <span>Nilai Aktif: <strong>{{ formatCurrency(summary.stats.activeAssetValue || 0) }}</strong></span>
           </div>
         </button>
       </article>
