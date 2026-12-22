@@ -239,17 +239,21 @@ export type CompanySettingsInput = z.infer<typeof companySettingsSchema>
 // ============================================================
 // Asset Management Module Contracts
 // ============================================================
-export const assetStatuses = ['active', 'sold', 'disposed', 'other_out'] as const
+export const assetStatuses = ['active', 'missing', 'sold', 'disposed', 'other_out'] as const
 export const assetExitTypes = ['sold', 'disposed', 'other_out'] as const
+export const assetAuditResults = ['found', 'missing', 'damaged', 'moved'] as const
+export const assetCodeArchiveReasons = ['category_changed', 'prefix_changed', 'deleted'] as const
 export type AssetStatus = (typeof assetStatuses)[number]
 export type AssetExitType = (typeof assetExitTypes)[number]
+export type AssetAuditResult = (typeof assetAuditResults)[number]
+export type AssetCodeArchiveReason = (typeof assetCodeArchiveReasons)[number]
 
 export const assetCategorySchema = z.object({
   prefix: z
     .string()
     .trim()
     .toUpperCase()
-    .regex(/^[A-Z]{1,4}$/, 'Kode huruf kategori harus 1–4 huruf (A–Z)'),
+    .regex(/^[A-Z]{1,4}$/, 'Kode huruf kategori harus 1 sampai 4 huruf (A-Z)'),
   name: z.string().trim().min(2, 'Nama kategori minimal 2 karakter').max(120),
   active: z.boolean().default(true),
 })
@@ -272,6 +276,7 @@ export const assetSchema = z.object({
   location: z.string().trim().min(2, 'Lokasi wajib dipilih').max(180),
   entryDate: z.coerce.date(),
   purchaseValue: z.coerce.number().min(0).default(0),
+  supplierName: z.string().trim().max(160).nullable().optional(),
   photoKey: z.string().trim().max(500).nullable().optional(),
   notes: z.string().trim().max(1000).nullable().optional(),
 })
@@ -284,11 +289,114 @@ export const assetExitSchema = z.object({
   exitNotes: z.string().trim().max(1000).nullable().optional(),
 })
 
+export const assetProcurementItemSchema = z.object({
+  id: z.string().uuid().optional(),
+  categoryId: z.string().uuid('Kategori aset wajib dipilih'),
+  name: z.string().trim().min(2, 'Nama aset minimal 2 karakter').max(180),
+  brandType: z.string().trim().max(180).nullable().optional(),
+  orderedQuantity: z.coerce.number().int().min(1, 'Jumlah unit minimal 1').max(200),
+  unitPrice: z.coerce.number().min(0).default(0),
+  pic: z.string().trim().max(140).nullable().optional(),
+  location: z.string().trim().max(180).nullable().optional(),
+  notes: z.string().trim().max(500).nullable().optional(),
+})
+
+export const assetProcurementSchema = z.object({
+  procurementDate: z.coerce.date(),
+  expectedDate: z.coerce.date().nullable().optional(),
+  prNumber: z.string().trim().max(80).nullable().optional(),
+  poNumber: z.string().trim().max(80).nullable().optional(),
+  supplierId: z.string().uuid().nullable().optional(),
+  supplierName: z.string().trim().min(2, 'Nama supplier atau toko wajib diisi').max(160),
+  vendorType: z.enum(['supplier', 'online_shop']).default('supplier'),
+  departmentName: z.string().trim().max(120).nullable().optional(),
+  reason: z.string().trim().min(3, 'Alasan pengadaan minimal 3 karakter').max(1000),
+  fundingSource: z.enum(['company', 'advanced']).default('company'),
+  paymentMethod: z.enum(['cash', 'transfer']).default('transfer'),
+  funderId: z.string().uuid().nullable().optional(),
+  funderName: z.string().trim().max(160).nullable().optional(),
+  notes: z.string().trim().max(1000).nullable().optional(),
+  items: z.array(assetProcurementItemSchema).min(1, 'Minimal 1 item aset dalam pengadaan'),
+}).superRefine((value, ctx) => {
+  if (value.fundingSource === 'advanced' && !value.funderId && !value.funderName) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['funderName'], message: 'Pihak penalang wajib diisi' })
+  }
+})
+
+export const assetReceiptItemSchema = z.object({
+  procurementItemId: z.string().uuid().nullable().optional(),
+  categoryId: z.string().uuid('Kategori aset wajib dipilih'),
+  name: z.string().trim().min(2, 'Nama barang minimal 2 karakter').max(180),
+  brandType: z.string().trim().max(180).nullable().optional(),
+  quantity: z.coerce.number().int().min(1, 'Jumlah unit minimal 1').max(100),
+  unitPrice: z.coerce.number().min(0).default(0),
+  pic: z.string().trim().min(2, 'PIC wajib dipilih').max(140),
+  location: z.string().trim().min(2, 'Lokasi wajib dipilih').max(180),
+  photoKey: z.string().trim().max(500).nullable().optional(),
+  notes: z.string().trim().max(1000).nullable().optional(),
+})
+
+export const assetReceiptSchema = z.object({
+  procurementId: z.string().uuid().nullable().optional(),
+  receivedDate: z.coerce.date(),
+  supplierId: z.string().uuid().nullable().optional(),
+  supplierName: z.string().trim().max(160).nullable().optional(),
+  deliveryNoteNumber: z.string().trim().max(80).nullable().optional(),
+  invoiceNumber: z.string().trim().max(80).nullable().optional(),
+  receiverName: z.string().trim().min(2, 'Nama penerima wajib diisi').max(160),
+  reason: z.string().trim().max(1000).nullable().optional(),
+  fundingSource: z.enum(['company', 'advanced']).default('company'),
+  paymentMethod: z.enum(['cash', 'transfer']).default('transfer'),
+  funderId: z.string().uuid().nullable().optional(),
+  funderName: z.string().trim().max(160).nullable().optional(),
+  paidNow: z.boolean().default(false),
+  initialPaidAmount: z.coerce.number().min(0).default(0),
+  paymentReferenceNo: z.string().trim().max(120).nullable().optional(),
+  proofKey: z.string().trim().max(500).nullable().optional(),
+  notes: z.string().trim().max(1000).nullable().optional(),
+  items: z.array(assetReceiptItemSchema).min(1, 'Minimal 1 barang masuk'),
+})
+
+export const assetPaymentSchema = z.object({
+  assetId: z.string().uuid('Unit aset wajib dipilih'),
+  procurementId: z.string().uuid().nullable().optional(),
+  paidAt: z.coerce.date(),
+  amount: z.coerce.number().positive('Nominal pembayaran harus lebih dari 0'),
+  paymentType: z.enum(paymentTypes).default('full'),
+  paymentMethod: z.enum(['cash', 'transfer']).default('transfer'),
+  fundingSource: z.enum(['company', 'advanced']).default('company'),
+  funderName: z.string().trim().max(160).nullable().optional(),
+  referenceNo: z.string().trim().max(120).nullable().optional(),
+  proofKey: z.string().trim().max(500).nullable().optional(),
+  notes: z.string().trim().max(1000).nullable().optional(),
+})
+
+export const assetStocktakeItemSchema = z.object({
+  assetId: z.string().uuid('Unit aset wajib valid'),
+  checkResult: z.enum(assetAuditResults),
+  actualLocation: z.string().trim().max(180).nullable().optional(),
+  notes: z.string().trim().max(500).nullable().optional(),
+})
+
+export const assetStocktakeCreateSchema = z.object({
+  officerName: z.string().trim().min(2, 'Nama petugas opname wajib diisi').max(160),
+  referenceAt: z.coerce.date().optional(),
+  scopeLocation: z.string().trim().max(180).nullable().optional(),
+  scopeCategoryId: z.string().uuid().nullable().optional(),
+  notes: z.string().trim().max(1000).nullable().optional(),
+  finalizeNow: z.boolean().default(false),
+  items: z.array(assetStocktakeItemSchema).min(1, 'Minimal 1 unit aset diperiksa'),
+})
+
 export type AssetCategoryInput = z.infer<typeof assetCategorySchema>
 export type AssetLocationInput = z.infer<typeof assetLocationSchema>
 export type AssetPicInput = z.infer<typeof assetPicSchema>
 export type AssetInput = z.infer<typeof assetSchema>
 export type AssetExitInput = z.infer<typeof assetExitSchema>
+export type AssetProcurementInput = z.infer<typeof assetProcurementSchema>
+export type AssetReceiptInput = z.infer<typeof assetReceiptSchema>
+export type AssetPaymentInput = z.infer<typeof assetPaymentSchema>
+export type AssetStocktakeCreateInput = z.infer<typeof assetStocktakeCreateSchema>
 
 // ============================================================
 // Authentication & Master Quota Contracts

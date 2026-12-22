@@ -1,10 +1,15 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type {
   AssetCategoryInput,
+  AssetCodeArchiveReason,
   AssetExitInput,
   AssetInput,
   AssetLocationInput,
+  AssetPaymentInput,
   AssetPicInput,
+  AssetProcurementInput,
+  AssetReceiptInput,
+  AssetStocktakeCreateInput,
   CategoryInput,
   ConditionTransferInput,
   DepartmentInput,
@@ -1617,25 +1622,126 @@ export class SupabaseInventoryService implements InventoryService {
     return `${prefix.toUpperCase()}-${String(seq).padStart(3, '0')}`
   }
 
+  private parseAssetCodeSeq(code: string | null | undefined): number {
+    const m = String(code || '').match(/(\d+)$/)
+    return m ? Number(m[1]) : 0
+  }
+
+  private parseAssetCodePrefix(code: string | null | undefined): string {
+    const m = String(code || '').match(/^([A-Za-z]+)-/)
+    return m ? m[1]!.toUpperCase() : ''
+  }
+
+  private generateAssetDocNo(prefix: string): string {
+    const now = new Date()
+    const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
+    const rand = String(Math.floor(1000 + Math.random() * 9000))
+    return `${prefix}-${ymd}-${rand}`
+  }
+
   private async computeNextAssetSequence(categoryId: string, prefix: string): Promise<{ seq: number; code: string }> {
-    const { data, error } = await this.db
-      .from('assets')
-      .select('sequence_no, code')
-      .eq('category_id', categoryId)
-    if (error) throw this.toErr(error)
+    const cleanPrefix = prefix.trim().toUpperCase()
+    const [assetsRes, archivesRes] = await Promise.all([
+      this.db.from('assets').select('category_id, sequence_no, code'),
+      this.db.from('asset_code_archives').select('category_id, prefix, sequence_no, code'),
+    ])
+    if (assetsRes.error) throw this.toErr(assetsRes.error)
+
+    const usedCodes = new Set<string>()
     let maxSeq = 0
-    for (const row of data ?? []) {
-      const seqNum = Number(row.sequence_no || 0)
-      if (seqNum > maxSeq) maxSeq = seqNum
-      const m = String(row.code || '').match(/(\d+)$/)
-      if (m) maxSeq = Math.max(maxSeq, Number(m[1]))
+
+    for (const row of assetsRes.data ?? []) {
+      const upperCode = String(row.code || '').toUpperCase()
+      if (upperCode) usedCodes.add(upperCode)
+      if (String(row.category_id || '') === categoryId || this.parseAssetCodePrefix(upperCode) === cleanPrefix) {
+        maxSeq = Math.max(maxSeq, Number(row.sequence_no || 0), this.parseAssetCodeSeq(upperCode))
+      }
     }
-    const nextSeq = maxSeq + 1
-    return { seq: nextSeq, code: this.formatAssetCode(prefix, nextSeq) }
+
+    if (!archivesRes.error) {
+      for (const arch of archivesRes.data ?? []) {
+        const upperCode = String(arch.code || '').toUpperCase()
+        if (upperCode) usedCodes.add(upperCode)
+        if (
+          String(arch.category_id || '') === categoryId ||
+          String(arch.prefix || '').toUpperCase() === cleanPrefix ||
+          this.parseAssetCodePrefix(upperCode) === cleanPrefix
+        ) {
+          maxSeq = Math.max(maxSeq, Number(arch.sequence_no || 0), this.parseAssetCodeSeq(upperCode))
+        }
+      }
+    }
+
+    let nextSeq = maxSeq + 1
+    let code = this.formatAssetCode(cleanPrefix, nextSeq)
+    while (usedCodes.has(code)) {
+      nextSeq += 1
+      code = this.formatAssetCode(cleanPrefix, nextSeq)
+    }
+    return { seq: nextSeq, code }
+  }
+
+  private async insertAssetCodeArchive(params: {
+    assetId: string | null
+    categoryId: string
+    prefix: string
+    sequenceNo: number
+    code: string
+    assetName: string
+    reason: AssetCodeArchiveReason
+    newCode: string | null
+    notes?: string | null
+  }) {
+    const upperCode = params.code.trim().toUpperCase()
+    if (!upperCode) return
+    const { error } = await this.db.from('asset_code_archives').upsert(
+      {
+        asset_id: params.assetId,
+        category_id: params.categoryId,
+        prefix: params.prefix.trim().toUpperCase(),
+        sequence_no: Math.max(1, params.sequenceNo),
+        code: upperCode,
+        asset_name: params.assetName,
+        reason: params.reason,
+        new_code: params.newCode,
+        notes: params.notes || null,
+        archived_at: new Date().toISOString(),
+      },
+      { onConflict: 'code', ignoreDuplicates: true },
+    )
+    if (error && !/does not exist|relation/i.test(error.message)) {
+      console.warn('Archive code warning:', error.message)
+    }
+  }
+
+  private async syncAssetProcurementFinancialsDb(procurementId: string | null | undefined) {
+    if (!procurementId) return
+    const { data: proc } = await this.db
+      .from('asset_procurements')
+      .select('id, total_amount')
+      .eq('id', procurementId)
+      .maybeSingle()
+    if (!proc) return
+
+    const [payRes, assetRes] = await Promise.all([
+      this.db.from('asset_payments').select('amount, asset_id, procurement_id'),
+      this.db.from('assets').select('id').eq('procurement_id', procurementId),
+    ])
+    const assetIdSet = new Set((assetRes.data ?? []).map((a: Record<string, unknown>) => String(a.id)))
+    const paid = (payRes.data ?? [])
+      .filter((p: Record<string, unknown>) => String(p.procurement_id || '') === procurementId || assetIdSet.has(String(p.asset_id || '')))
+      .reduce((s: number, p: Record<string, unknown>) => s + Number(p.amount || 0), 0)
+    const total = Number(proc.total_amount || 0)
+    const paymentStatus = total > 0 && paid >= total ? 'paid' : paid > 0 ? 'partial' : 'unpaid'
+
+    await this.db
+      .from('asset_procurements')
+      .update({ paid_amount: paid, payment_status: paymentStatus, updated_at: new Date().toISOString() })
+      .eq('id', procurementId)
   }
 
   async getAssetSummary() {
-    const [catRes, locRes, picRes, assetRes] = await Promise.all([
+    const [catRes, locRes, picRes, assetRes, archRes, payRes, procRes, rcvRes, soRes] = await Promise.all([
       this.db.from('asset_categories').select('*').order('prefix', { ascending: true }),
       this.db.from('asset_locations').select('*').order('name', { ascending: true }),
       this.db.from('asset_pics').select('*').order('name', { ascending: true }),
@@ -1643,6 +1749,11 @@ export class SupabaseInventoryService implements InventoryService {
         .from('assets')
         .select('*, asset_categories(id, prefix, name)')
         .order('created_at', { ascending: false }),
+      this.db.from('asset_code_archives').select('*').order('archived_at', { ascending: false }),
+      this.db.from('asset_payments').select('id, asset_id, amount, paid_at'),
+      this.db.from('asset_procurements').select('id, procurement_no, po_number, status'),
+      this.db.from('asset_receipts').select('id, receipt_no'),
+      this.db.from('asset_stocktakes').select('id'),
     ])
     if (catRes.error) throw this.toErr(catRes.error, 'Tabel asset_categories belum tersedia. Jalankan migrasi 202612130001_assets_module.sql di Supabase.')
     if (assetRes.error) throw this.toErr(assetRes.error, 'Tabel assets belum tersedia. Jalankan migrasi 202612130001_assets_module.sql di Supabase.')
@@ -1650,51 +1761,144 @@ export class SupabaseInventoryService implements InventoryService {
     const categories = (catRes.data ?? []) as Array<Record<string, unknown>>
     const locations = (locRes.error ? [] : (locRes.data ?? [])) as Array<Record<string, unknown>>
     const pics = (picRes.error ? [] : (picRes.data ?? [])) as Array<Record<string, unknown>>
-    const assets = (assetRes.data ?? []) as Array<Record<string, unknown>>
+    const rawAssets = (assetRes.data ?? []) as Array<Record<string, unknown>>
+    const rawArchives = (archRes.error ? [] : (archRes.data ?? [])) as Array<Record<string, unknown>>
+    const rawPayments = (payRes.error ? [] : (payRes.data ?? [])) as Array<Record<string, unknown>>
+    const rawProcs = (procRes.error ? [] : (procRes.data ?? [])) as Array<Record<string, unknown>>
+    const rawReceipts = (rcvRes.error ? [] : (rcvRes.data ?? [])) as Array<Record<string, unknown>>
+    const rawStocktakes = (soRes.error ? [] : (soRes.data ?? [])) as Array<Record<string, unknown>>
 
+    const catById = new Map(categories.map((c) => [String(c.id), c]))
+    const assetById = new Map(rawAssets.map((a) => [String(a.id), a]))
+    const procById = new Map(rawProcs.map((p) => [String(p.id), p]))
+    const rcvById = new Map(rawReceipts.map((r) => [String(r.id), r]))
+
+    const paidByAsset = new Map<string, { paid: number; count: number }>()
+    for (const p of rawPayments) {
+      const aid = String(p.asset_id || '')
+      const cur = paidByAsset.get(aid) || { paid: 0, count: 0 }
+      cur.paid += Number(p.amount || 0)
+      cur.count += 1
+      paidByAsset.set(aid, cur)
+    }
+
+    const historyByAsset = new Map<string, Array<Record<string, unknown>>>()
+    const codeArchives = rawArchives.map((arch) => {
+      const cid = String(arch.category_id || '')
+      const aid = arch.asset_id ? String(arch.asset_id) : ''
+      if (aid) {
+        const list = historyByAsset.get(aid) || []
+        list.push(arch)
+        historyByAsset.set(aid, list)
+      }
+      const cat = catById.get(cid)
+      const linked = aid ? assetById.get(aid) : undefined
+      return {
+        ...arch,
+        category_name: cat ? String(cat.name || '') : String(arch.prefix || ''),
+        current_code: linked ? String(linked.code || '') : (arch.new_code ?? null),
+      }
+    })
+
+    const assets = rawAssets.map((a) => {
+      const aid = String(a.id)
+      const payInfo = paidByAsset.get(aid) || { paid: 0, count: 0 }
+      const purchaseVal = Number(a.purchase_value || 0)
+      const remaining = Math.max(0, purchaseVal - payInfo.paid)
+      const paymentStatus =
+        purchaseVal <= 0
+          ? payInfo.paid > 0 ? 'paid' : 'no_cost'
+          : payInfo.paid >= purchaseVal
+            ? 'paid'
+            : payInfo.paid > 0
+              ? 'partial'
+              : 'unpaid'
+      const proc = a.procurement_id ? procById.get(String(a.procurement_id)) : undefined
+      const rcv = a.receipt_id ? rcvById.get(String(a.receipt_id)) : undefined
+      return {
+        ...a,
+        acquisition_source: a.acquisition_source || (a.procurement_id ? 'procurement' : 'direct'),
+        paid_amount: payInfo.paid,
+        remaining_amount: remaining,
+        payment_status: paymentStatus,
+        payment_count: payInfo.count,
+        code_history: historyByAsset.get(aid) || [],
+        procurement_no: proc?.procurement_no ?? null,
+        po_number: proc?.po_number ?? null,
+        receipt_no: rcv?.receipt_no ?? null,
+      }
+    })
+
+    // Compute nextCodes considering BOTH live assets AND codeArchives
+    const usedCodes = new Set<string>()
     const maxSeqByCat = new Map<string, number>()
-    for (const a of assets) {
+    const maxSeqByPrefix = new Map<string, number>()
+
+    for (const a of rawAssets) {
       const cid = String(a.category_id || '')
-      const cur = maxSeqByCat.get(cid) ?? 0
-      const seqNum = Number(a.sequence_no || 0)
-      const m = String(a.code || '').match(/(\d+)$/)
-      const parsed = m ? Number(m[1]) : 0
-      maxSeqByCat.set(cid, Math.max(cur, seqNum, parsed))
+      const upperCode = String(a.code || '').toUpperCase()
+      if (upperCode) usedCodes.add(upperCode)
+      const seq = Math.max(Number(a.sequence_no || 0), this.parseAssetCodeSeq(upperCode))
+      maxSeqByCat.set(cid, Math.max(maxSeqByCat.get(cid) ?? 0, seq))
+      const pfx = this.parseAssetCodePrefix(upperCode)
+      if (pfx) maxSeqByPrefix.set(pfx, Math.max(maxSeqByPrefix.get(pfx) ?? 0, seq))
+    }
+
+    for (const arch of rawArchives) {
+      const cid = String(arch.category_id || '')
+      const upperCode = String(arch.code || '').toUpperCase()
+      if (upperCode) usedCodes.add(upperCode)
+      const seq = Math.max(Number(arch.sequence_no || 0), this.parseAssetCodeSeq(upperCode))
+      maxSeqByCat.set(cid, Math.max(maxSeqByCat.get(cid) ?? 0, seq))
+      const pfx = String(arch.prefix || this.parseAssetCodePrefix(upperCode)).toUpperCase()
+      if (pfx) maxSeqByPrefix.set(pfx, Math.max(maxSeqByPrefix.get(pfx) ?? 0, seq))
     }
 
     const nextCodes: Record<string, string> = {}
-    const byCategory: Array<{ category_id: string; prefix: string; name: string; total: number; active: number; exited: number; totalValue: number; activeValue: number }> = []
+    const byCategory: Array<{
+      category_id: string; prefix: string; name: string; total: number; active: number; missing: number; exited: number; totalValue: number; activeValue: number
+    }> = []
 
     for (const cat of categories) {
       const cid = String(cat.id)
       const prefix = String(cat.prefix || 'A').toUpperCase()
-      const nextSeq = (maxSeqByCat.get(cid) ?? 0) + 1
-      nextCodes[cid] = this.formatAssetCode(prefix, nextSeq)
+      let nextSeq = Math.max(maxSeqByCat.get(cid) ?? 0, maxSeqByPrefix.get(prefix) ?? 0) + 1
+      let nextCode = this.formatAssetCode(prefix, nextSeq)
+      while (usedCodes.has(nextCode)) {
+        nextSeq += 1
+        nextCode = this.formatAssetCode(prefix, nextSeq)
+      }
+      nextCodes[cid] = nextCode
 
-      const catAssets = assets.filter((a) => String(a.category_id) === cid)
+      const catAssets = rawAssets.filter((a) => String(a.category_id) === cid)
       const activeAssets = catAssets.filter((a) => a.status === 'active')
+      const missingAssets = catAssets.filter((a) => a.status === 'missing')
+      const exitedAssets = catAssets.filter((a) => a.status === 'sold' || a.status === 'disposed' || a.status === 'other_out')
       byCategory.push({
         category_id: cid,
         prefix,
         name: String(cat.name || ''),
         total: catAssets.length,
         active: activeAssets.length,
-        exited: catAssets.length - activeAssets.length,
+        missing: missingAssets.length,
+        exited: exitedAssets.length,
         totalValue: catAssets.reduce((s, a) => s + Number(a.purchase_value || 0), 0),
         activeValue: activeAssets.reduce((s, a) => s + Number(a.purchase_value || 0), 0),
       })
     }
 
-    const locMap = new Map<string, { location: string; total: number; active: number; exited: number; totalValue: number; activeValue: number }>()
-    for (const a of assets) {
+    const locMap = new Map<string, { location: string; total: number; active: number; missing: number; exited: number; totalValue: number; activeValue: number }>()
+    for (const a of rawAssets) {
       const loc = String(a.location || 'Tanpa Lokasi').trim() || 'Tanpa Lokasi'
-      const cur = locMap.get(loc) || { location: loc, total: 0, active: 0, exited: 0, totalValue: 0, activeValue: 0 }
+      const cur = locMap.get(loc) || { location: loc, total: 0, active: 0, missing: 0, exited: 0, totalValue: 0, activeValue: 0 }
       const val = Number(a.purchase_value || 0)
       cur.total += 1
       cur.totalValue += val
       if (a.status === 'active') {
         cur.active += 1
         cur.activeValue += val
+      } else if (a.status === 'missing') {
+        cur.missing += 1
       } else {
         cur.exited += 1
       }
@@ -1702,29 +1906,37 @@ export class SupabaseInventoryService implements InventoryService {
     }
     const byLocation = Array.from(locMap.values()).sort((a, b) => b.total - a.total)
 
-    const active = assets.filter((a) => a.status === 'active').length
-    const sold = assets.filter((a) => a.status === 'sold').length
-    const disposed = assets.filter((a) => a.status === 'disposed').length
-    const other_out = assets.filter((a) => a.status === 'other_out').length
-    const totalAssetValue = assets.reduce((sum, a) => sum + Number(a.purchase_value || 0), 0)
-    const activeAssetValue = assets
+    const active = rawAssets.filter((a) => a.status === 'active').length
+    const missing = rawAssets.filter((a) => a.status === 'missing').length
+    const sold = rawAssets.filter((a) => a.status === 'sold').length
+    const disposed = rawAssets.filter((a) => a.status === 'disposed').length
+    const other_out = rawAssets.filter((a) => a.status === 'other_out').length
+    const totalAssetValue = rawAssets.reduce((sum, a) => sum + Number(a.purchase_value || 0), 0)
+    const activeAssetValue = rawAssets
       .filter((a) => a.status === 'active')
       .reduce((sum, a) => sum + Number(a.purchase_value || 0), 0)
-    const exitedAssetValue = totalAssetValue - activeAssetValue
-    const totalSoldValue = assets
+    const exitedAssetValue = rawAssets
+      .filter((a) => a.status === 'sold' || a.status === 'disposed' || a.status === 'other_out')
+      .reduce((sum, a) => sum + Number(a.purchase_value || 0), 0)
+    const totalSoldValue = rawAssets
       .filter((a) => a.status === 'sold')
       .reduce((sum, a) => sum + Number(a.exit_value || 0), 0)
+    const totalPaidValue = rawPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0)
+    const totalUnpaidValue = assets.reduce((sum, a) => sum + Number(a.remaining_amount || 0), 0)
+    const activeProcurements = rawProcs.filter((p) => p.status === 'ordered' || p.status === 'partial').length
 
     return {
       categories,
       locations,
       pics,
       assets,
+      codeArchives,
       nextCodes,
       stats: {
-        total: assets.length,
+        total: rawAssets.length,
         active,
-        exited: assets.length - active,
+        missing,
+        exited: sold + disposed + other_out,
         sold,
         disposed,
         other_out,
@@ -1732,10 +1944,21 @@ export class SupabaseInventoryService implements InventoryService {
         activeAssetValue,
         exitedAssetValue,
         totalSoldValue,
+        totalPaidValue,
+        totalUnpaidValue,
+        activeProcurements,
+        totalReceipts: rawReceipts.length,
+        totalStocktakes: rawStocktakes.length,
+        archivedCodesCount: codeArchives.length,
         byCategory,
         byLocation,
       },
     }
+  }
+
+  async listAssetCodeArchives() {
+    const summary = await this.getAssetSummary()
+    return summary.codeArchives
   }
 
   async saveAssetCategory(id: string | null, input: AssetCategoryInput) {
@@ -1765,12 +1988,25 @@ export class SupabaseInventoryService implements InventoryService {
       if (oldCat && oldCat.prefix !== prefix) {
         const { data: existingAssets } = await this.db
           .from('assets')
-          .select('id, sequence_no')
+          .select('id, code, name, sequence_no')
           .eq('category_id', id)
+          .order('sequence_no', { ascending: true })
         for (const row of existingAssets ?? []) {
+          const next = await this.computeNextAssetSequence(id, prefix)
+          await this.insertAssetCodeArchive({
+            assetId: String(row.id),
+            categoryId: id,
+            prefix: String(oldCat.prefix),
+            sequenceNo: Number(row.sequence_no || 1),
+            code: String(row.code),
+            assetName: String(row.name || 'Aset'),
+            reason: 'prefix_changed',
+            newCode: next.code,
+            notes: `Prefix kategori diubah dari ${oldCat.prefix} ke ${prefix}`,
+          })
           await this.db
             .from('assets')
-            .update({ code: this.formatAssetCode(prefix, Number(row.sequence_no || 1)), updated_at: new Date().toISOString() })
+            .update({ code: next.code, sequence_no: next.seq, updated_at: new Date().toISOString() })
             .eq('id', row.id)
         }
       }
@@ -1794,6 +2030,13 @@ export class SupabaseInventoryService implements InventoryService {
     if (cntErr) throw this.toErr(cntErr)
     if ((count ?? 0) > 0) {
       throw new Error('Kategori tidak dapat dihapus karena sudah dipakai oleh data aset.')
+    }
+    const { count: archCnt } = await this.db
+      .from('asset_code_archives')
+      .select('id', { count: 'exact', head: true })
+      .eq('category_id', id)
+    if ((archCnt ?? 0) > 0) {
+      throw new Error('Kategori memiliki arsip kode terpakai sehingga tidak dapat dihapus (nonaktifkan saja).')
     }
     const { error } = await this.db.from('asset_categories').delete().eq('id', id)
     if (error) throw this.toErr(error)
@@ -1858,7 +2101,7 @@ export class SupabaseInventoryService implements InventoryService {
     if (id) {
       const { data: existing, error: exErr } = await this.db
         .from('assets')
-        .select('*')
+        .select('*, asset_categories(id, prefix, name)')
         .eq('id', id)
         .maybeSingle()
       if (exErr) throw this.toErr(exErr)
@@ -1866,34 +2109,55 @@ export class SupabaseInventoryService implements InventoryService {
 
       let code = String(existing.code)
       let sequenceNo = Number(existing.sequence_no)
+      let archivedOldCode: string | null = null
 
       if (String(existing.category_id) !== input.categoryId) {
         const next = await this.computeNextAssetSequence(input.categoryId, String(cat.prefix))
+        archivedOldCode = code
+        const oldCat = existing.asset_categories as { prefix?: string; name?: string } | null
+        await this.insertAssetCodeArchive({
+          assetId: id,
+          categoryId: String(existing.category_id),
+          prefix: oldCat?.prefix || this.parseAssetCodePrefix(code) || 'A',
+          sequenceNo,
+          code,
+          assetName: String(existing.name || input.name),
+          reason: 'category_changed',
+          newCode: next.code,
+          notes: `Pindah kategori dari ${oldCat ? `${oldCat.prefix} (${oldCat.name})` : existing.category_id} ke ${cat.prefix} (${cat.name})`,
+        })
         code = next.code
         sequenceNo = next.seq
       }
 
+      const updatePayload: Record<string, unknown> = {
+        category_id: input.categoryId,
+        code,
+        sequence_no: sequenceNo,
+        name: input.name.trim(),
+        brand_type: input.brandType?.trim() || null,
+        pic: input.pic.trim(),
+        location: input.location.trim(),
+        entry_date: entryDate,
+        purchase_value: Number(input.purchaseValue || 0),
+        photo_key: input.photoKey?.trim() || null,
+        notes: input.notes?.trim() || null,
+        updated_at: nowIso,
+      }
+      if (input.supplierName !== undefined) {
+        updatePayload.supplier_name = input.supplierName?.trim() || null
+      }
+
       const { data, error } = await this.db
         .from('assets')
-        .update({
-          category_id: input.categoryId,
-          code,
-          sequence_no: sequenceNo,
-          name: input.name.trim(),
-          brand_type: input.brandType?.trim() || null,
-          pic: input.pic.trim(),
-          location: input.location.trim(),
-          entry_date: entryDate,
-          purchase_value: Number(input.purchaseValue || 0),
-          photo_key: input.photoKey?.trim() || null,
-          notes: input.notes?.trim() || null,
-          updated_at: nowIso,
-        })
+        .update(updatePayload)
         .eq('id', id)
         .select('*, asset_categories(id, prefix, name)')
         .single()
-      if (error) throw this.toErr(error, 'Jika error kolom baru, jalankan SQL SETUP_ASSET_AND_AUTH.sql atau 202612140004_asset_value.sql.')
-      return data as Record<string, unknown>
+      if (error) throw this.toErr(error, 'Jika error kolom baru, jalankan migrasi 202612220001_asset_full_workflow.sql di Supabase.')
+      const result = data as Record<string, unknown>
+      if (archivedOldCode) result._archived_old_code = archivedOldCode
+      return result
     }
 
     const next = await this.computeNextAssetSequence(input.categoryId, String(cat.prefix))
@@ -1909,6 +2173,8 @@ export class SupabaseInventoryService implements InventoryService {
         location: input.location.trim(),
         entry_date: entryDate,
         purchase_value: Number(input.purchaseValue || 0),
+        supplier_name: input.supplierName?.trim() || null,
+        acquisition_source: 'direct',
         photo_key: input.photoKey?.trim() || null,
         notes: input.notes?.trim() || null,
         status: 'active',
@@ -1916,13 +2182,35 @@ export class SupabaseInventoryService implements InventoryService {
       })
       .select('*, asset_categories(id, prefix, name)')
       .single()
-    if (error) throw this.toErr(error, 'Jika error kolom baru, jalankan SQL SETUP_ASSET_AND_AUTH.sql atau 202612140004_asset_value.sql.')
+    if (error) throw this.toErr(error, 'Jika error kolom baru, jalankan migrasi 202612220001_asset_full_workflow.sql di Supabase.')
     return data as Record<string, unknown>
   }
 
   async deleteAsset(id: string) {
+    const { data: existing } = await this.db
+      .from('assets')
+      .select('id, category_id, code, sequence_no, name, procurement_id, asset_categories(prefix)')
+      .eq('id', id)
+      .maybeSingle()
+    if (existing) {
+      const cat = existing.asset_categories as { prefix?: string } | null
+      await this.insertAssetCodeArchive({
+        assetId: null,
+        categoryId: String(existing.category_id),
+        prefix: cat?.prefix || this.parseAssetCodePrefix(String(existing.code)) || 'A',
+        sequenceNo: Number(existing.sequence_no || 1),
+        code: String(existing.code),
+        assetName: String(existing.name || 'Aset'),
+        reason: 'deleted',
+        newCode: null,
+        notes: 'Unit aset dihapus dari daftar aktif',
+      })
+    }
     const { error } = await this.db.from('assets').delete().eq('id', id)
     if (error) throw this.toErr(error)
+    if (existing?.procurement_id) {
+      await this.syncAssetProcurementFinancialsDb(String(existing.procurement_id))
+    }
   }
 
   async recordAssetExit(id: string, input: AssetExitInput) {
@@ -1955,6 +2243,7 @@ export class SupabaseInventoryService implements InventoryService {
         exit_destination: null,
         exit_value: 0,
         exit_notes: null,
+        audit_status: 'found',
         updated_at: new Date().toISOString(),
       })
       .eq('id', id)
@@ -1962,5 +2251,701 @@ export class SupabaseInventoryService implements InventoryService {
       .single()
     if (error) throw this.toErr(error)
     return data as Record<string, unknown>
+  }
+
+  // ---- Asset Procurements (Pengadaan Aset) ----
+  async listAssetProcurements(params?: { status?: string; search?: string }) {
+    const [procRes, rcvRes, assetRes] = await Promise.all([
+      this.db
+        .from('asset_procurements')
+        .select('*, items:asset_procurement_items(*, asset_categories(id, prefix, name))')
+        .order('procurement_date', { ascending: false })
+        .order('created_at', { ascending: false }),
+      this.db.from('asset_receipts').select('id, receipt_no, procurement_id, received_date, total_value'),
+      this.db.from('assets').select('id, code, name, status, purchase_value, procurement_id'),
+    ])
+    if (procRes.error) throw this.toErr(procRes.error, 'Jalankan migrasi 202612220001_asset_full_workflow.sql di Supabase.')
+
+    const q = (params?.search || '').trim().toLowerCase()
+    const receipts = (rcvRes.error ? [] : (rcvRes.data ?? [])) as Array<Record<string, unknown>>
+    const assets = (assetRes.error ? [] : (assetRes.data ?? [])) as Array<Record<string, unknown>>
+
+    return ((procRes.data ?? []) as Array<Record<string, unknown>>)
+      .filter((p) => {
+        if (params?.status && params.status !== 'all' && p.status !== params.status) return false
+        if (!q) return true
+        const items = (p.items as Array<Record<string, unknown>> | undefined) ?? []
+        return (
+          String(p.procurement_no || '').toLowerCase().includes(q) ||
+          String(p.po_number || '').toLowerCase().includes(q) ||
+          String(p.supplier_name || '').toLowerCase().includes(q) ||
+          String(p.reason || '').toLowerCase().includes(q) ||
+          items.some((it) => String(it.name || '').toLowerCase().includes(q))
+        )
+      })
+      .map((p) => {
+        const items = (p.items as Array<Record<string, unknown>> | undefined) ?? []
+        const totalOrdered = items.reduce((s, it) => s + Number(it.ordered_quantity || 0), 0)
+        const totalReceived = items.reduce((s, it) => s + Number(it.received_quantity || 0), 0)
+        const progressPercent = totalOrdered > 0 ? Math.min(100, Math.round((totalReceived / totalOrdered) * 100)) : 0
+        return {
+          ...p,
+          items,
+          total_ordered: totalOrdered,
+          total_received: totalReceived,
+          progress_percent: progressPercent,
+          remaining_amount: Math.max(0, Number(p.total_amount || 0) - Number(p.paid_amount || 0)),
+          receipts: receipts.filter((r) => r.procurement_id === p.id),
+          linked_assets: assets.filter((a) => a.procurement_id === p.id),
+        }
+      })
+  }
+
+  async createAssetProcurement(input: AssetProcurementInput) {
+    const procurementNo = this.generateAssetDocNo('PR-AST')
+    const poNumber = input.poNumber?.trim() || this.generateAssetDocNo('PO-AST')
+    const totalAmount = input.items.reduce((s, it) => s + Number(it.orderedQuantity) * Number(it.unitPrice || 0), 0)
+
+    const { data: proc, error: procErr } = await this.db
+      .from('asset_procurements')
+      .insert({
+        procurement_no: procurementNo,
+        po_number: poNumber,
+        pr_number: input.prNumber?.trim() || null,
+        procurement_date: new Date(input.procurementDate).toISOString().slice(0, 10),
+        expected_date: input.expectedDate ? new Date(input.expectedDate).toISOString().slice(0, 10) : null,
+        supplier_id: input.supplierId || null,
+        supplier_name: input.supplierName.trim(),
+        vendor_type: input.vendorType || 'supplier',
+        department_name: input.departmentName?.trim() || null,
+        reason: input.reason.trim(),
+        funding_source: input.fundingSource || 'company',
+        payment_method: input.paymentMethod || 'transfer',
+        funder_id: input.fundingSource === 'advanced' ? (input.funderId || null) : null,
+        funder_name: input.fundingSource === 'advanced' ? (input.funderName?.trim() || null) : null,
+        total_amount: totalAmount,
+        paid_amount: 0,
+        payment_status: 'unpaid',
+        status: 'ordered',
+        notes: input.notes?.trim() || null,
+      })
+      .select('*')
+      .single()
+    if (procErr) throw this.toErr(procErr, 'Jalankan migrasi 202612220001_asset_full_workflow.sql di Supabase.')
+
+    const itemRows = input.items.map((it) => ({
+      procurement_id: proc.id,
+      category_id: it.categoryId,
+      name: it.name.trim(),
+      brand_type: it.brandType?.trim() || null,
+      ordered_quantity: Number(it.orderedQuantity),
+      received_quantity: 0,
+      unit_price: Number(it.unitPrice || 0),
+      pic: it.pic?.trim() || null,
+      location: it.location?.trim() || null,
+      notes: it.notes?.trim() || null,
+    }))
+    const { error: itemErr } = await this.db.from('asset_procurement_items').insert(itemRows)
+    if (itemErr) throw this.toErr(itemErr)
+    return proc as Record<string, unknown>
+  }
+
+  async updateAssetProcurement(id: string, input: AssetProcurementInput) {
+    const { data: existing, error: exErr } = await this.db
+      .from('asset_procurements')
+      .select('*, items:asset_procurement_items(*)')
+      .eq('id', id)
+      .maybeSingle()
+    if (exErr) throw this.toErr(exErr)
+    if (!existing) throw new Error('Pengadaan aset tidak ditemukan.')
+
+    const oldItems = (existing.items as Array<Record<string, unknown>> | undefined) ?? []
+    const oldMap = new Map(oldItems.map((it) => [String(it.id), it]))
+
+    const totalAmount = input.items.reduce((s, it) => s + Number(it.orderedQuantity) * Number(it.unitPrice || 0), 0)
+    let allDone = true
+    let anyRecv = false
+
+    const nextItems = input.items.map((it) => {
+      const old = it.id ? oldMap.get(it.id) : undefined
+      const recv = old ? Number(old.received_quantity || 0) : 0
+      if (Number(it.orderedQuantity) < recv) {
+        throw new Error(`Jumlah pesanan "${it.name}" tidak boleh kurang dari yang sudah diterima (${recv} unit).`)
+      }
+      if (recv < Number(it.orderedQuantity)) allDone = false
+      if (recv > 0) anyRecv = true
+      return {
+        procurement_id: id,
+        category_id: it.categoryId,
+        name: it.name.trim(),
+        brand_type: it.brandType?.trim() || null,
+        ordered_quantity: Number(it.orderedQuantity),
+        received_quantity: recv,
+        unit_price: Number(it.unitPrice || 0),
+        pic: it.pic?.trim() || null,
+        location: it.location?.trim() || null,
+        notes: it.notes?.trim() || null,
+      }
+    })
+
+    const nextStatus = existing.status === 'cancelled' ? 'cancelled' : allDone ? 'completed' : anyRecv ? 'partial' : 'ordered'
+    const { data: updated, error: updErr } = await this.db
+      .from('asset_procurements')
+      .update({
+        procurement_date: new Date(input.procurementDate).toISOString().slice(0, 10),
+        expected_date: input.expectedDate ? new Date(input.expectedDate).toISOString().slice(0, 10) : null,
+        pr_number: input.prNumber?.trim() || null,
+        po_number: input.poNumber?.trim() || existing.po_number,
+        supplier_id: input.supplierId || null,
+        supplier_name: input.supplierName.trim(),
+        vendor_type: input.vendorType || 'supplier',
+        department_name: input.departmentName?.trim() || null,
+        reason: input.reason.trim(),
+        funding_source: input.fundingSource || 'company',
+        payment_method: input.paymentMethod || 'transfer',
+        funder_id: input.fundingSource === 'advanced' ? (input.funderId || null) : null,
+        funder_name: input.fundingSource === 'advanced' ? (input.funderName?.trim() || null) : null,
+        total_amount: totalAmount,
+        status: nextStatus,
+        notes: input.notes?.trim() || null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id)
+      .select('*')
+      .single()
+    if (updErr) throw this.toErr(updErr)
+
+    await this.db.from('asset_procurement_items').delete().eq('procurement_id', id)
+    await this.db.from('asset_procurement_items').insert(nextItems)
+    await this.syncAssetProcurementFinancialsDb(id)
+    return updated as Record<string, unknown>
+  }
+
+  async updateAssetProcurementStatus(id: string, status: string, cancelNote?: string) {
+    const { data: proc } = await this.db.from('asset_procurements').select('notes').eq('id', id).maybeSingle()
+    const nextNotes = cancelNote
+      ? proc?.notes ? `${proc.notes}\n[Alasan batal]: ${cancelNote}` : `[Alasan batal]: ${cancelNote}`
+      : proc?.notes ?? null
+    const { error } = await this.db
+      .from('asset_procurements')
+      .update({ status, notes: nextNotes, updated_at: new Date().toISOString() })
+      .eq('id', id)
+    if (error) throw this.toErr(error)
+  }
+
+  async deleteAssetProcurement(id: string) {
+    const { count } = await this.db
+      .from('asset_receipts')
+      .select('id', { count: 'exact', head: true })
+      .eq('procurement_id', id)
+    if ((count ?? 0) > 0) {
+      throw new Error('Pengadaan tidak dapat dihapus karena sudah memiliki riwayat barang masuk aset.')
+    }
+    const { error } = await this.db.from('asset_procurements').delete().eq('id', id)
+    if (error) throw this.toErr(error)
+  }
+
+  // ---- Asset Receipts (Barang Masuk Via PO & Langsung Non-PO) ----
+  async listAssetReceipts(params?: { search?: string }) {
+    const [rcvRes, procRes, assetRes] = await Promise.all([
+      this.db.from('asset_receipts').select('*').order('received_date', { ascending: false }).order('created_at', { ascending: false }),
+      this.db.from('asset_procurements').select('id, procurement_no, po_number'),
+      this.db.from('assets').select('*, asset_categories(id, prefix, name)'),
+    ])
+    if (rcvRes.error) throw this.toErr(rcvRes.error, 'Jalankan migrasi 202612220001_asset_full_workflow.sql di Supabase.')
+
+    const q = (params?.search || '').trim().toLowerCase()
+    const procById = new Map(((procRes.data ?? []) as Array<Record<string, unknown>>).map((p) => [String(p.id), p]))
+    const assets = (assetRes.data ?? []) as Array<Record<string, unknown>>
+
+    return ((rcvRes.data ?? []) as Array<Record<string, unknown>>)
+      .map((r) => {
+        const proc = r.procurement_id ? procById.get(String(r.procurement_id)) : undefined
+        const unitList = assets.filter((a) => a.receipt_id === r.id)
+        return {
+          ...r,
+          source_type: r.procurement_id ? 'procurement' : 'direct',
+          procurement_no: proc?.procurement_no ?? null,
+          po_number: proc?.po_number ?? null,
+          unit_count: unitList.length,
+          assets: unitList,
+        } as Record<string, unknown> & { assets: Array<Record<string, unknown>> }
+      })
+      .filter((r) => {
+        if (!q) return true
+        return (
+          String(r.receipt_no || '').toLowerCase().includes(q) ||
+          String(r.procurement_no || '').toLowerCase().includes(q) ||
+          String(r.supplier_name || '').toLowerCase().includes(q) ||
+          String(r.receiver_name || '').toLowerCase().includes(q) ||
+          String(r.delivery_note_number || '').toLowerCase().includes(q) ||
+          r.assets.some((a) => String(a.code || '').toLowerCase().includes(q) || String(a.name || '').toLowerCase().includes(q))
+        )
+      })
+  }
+
+  async createAssetReceipt(input: AssetReceiptInput) {
+    const receivedDate = new Date(input.receivedDate).toISOString().slice(0, 10)
+    const receiptNo = this.generateAssetDocNo('RCV-AST')
+
+    let proc: Record<string, unknown> | null = null
+    let procItems: Array<Record<string, unknown>> = []
+    if (input.procurementId) {
+      const { data: p, error: pErr } = await this.db
+        .from('asset_procurements')
+        .select('*, items:asset_procurement_items(*)')
+        .eq('id', input.procurementId)
+        .maybeSingle()
+      if (pErr) throw this.toErr(pErr)
+      if (!p) throw new Error('Data pengadaan aset tidak ditemukan.')
+      if (p.status === 'cancelled') throw new Error('Pengadaan ini sudah dibatalkan.')
+      proc = p as Record<string, unknown>
+      procItems = ((p.items as Array<Record<string, unknown>> | undefined) ?? [])
+    }
+
+    const totalValue = input.items.reduce((s, it) => s + Number(it.quantity) * Number(it.unitPrice || 0), 0)
+    const supplierName = input.supplierName?.trim() || (proc?.supplier_name ? String(proc.supplier_name) : null)
+    const funderName = input.fundingSource === 'advanced'
+      ? (input.funderName?.trim() || (proc?.funder_name ? String(proc.funder_name) : null))
+      : null
+
+    const { data: receipt, error: rErr } = await this.db
+      .from('asset_receipts')
+      .insert({
+        receipt_no: receiptNo,
+        procurement_id: proc ? String(proc.id) : null,
+        received_date: receivedDate,
+        supplier_id: input.supplierId || (proc?.supplier_id ? String(proc.supplier_id) : null),
+        supplier_name: supplierName,
+        delivery_note_number: input.deliveryNoteNumber?.trim() || null,
+        invoice_number: input.invoiceNumber?.trim() || null,
+        receiver_name: input.receiverName.trim(),
+        reason: input.reason?.trim() || (proc?.reason ? String(proc.reason) : null),
+        funding_source: input.fundingSource || 'company',
+        payment_method: input.paymentMethod || 'transfer',
+        funder_id: input.fundingSource === 'advanced' ? (input.funderId || null) : null,
+        funder_name: funderName,
+        total_value: totalValue,
+        initial_paid_amount: 0,
+        proof_key: input.proofKey?.trim() || null,
+        notes: input.notes?.trim() || null,
+      })
+      .select('*')
+      .single()
+    if (rErr) throw this.toErr(rErr, 'Jalankan migrasi 202612220001_asset_full_workflow.sql di Supabase.')
+
+    const { data: catRows } = await this.db.from('asset_categories').select('id, prefix, name')
+    const catMap = new Map(((catRows ?? []) as Array<Record<string, unknown>>).map((c) => [String(c.id), c]))
+    const createdAssets: Array<Record<string, unknown>> = []
+
+    for (const item of input.items) {
+      const cat = catMap.get(item.categoryId)
+      if (!cat) throw new Error('Kategori aset tidak ditemukan.')
+
+      if (proc && item.procurementItemId) {
+        const pi = procItems.find((x) => String(x.id) === item.procurementItemId)
+        if (!pi) throw new Error(`Item pengadaan untuk "${item.name}" tidak ditemukan.`)
+        const rem = Number(pi.ordered_quantity || 0) - Number(pi.received_quantity || 0)
+        if (item.quantity > rem) {
+          throw new Error(`Jumlah diterima "${item.name}" (${item.quantity}) melebihi sisa pengadaan (${rem} unit).`)
+        }
+        const nextRecv = Number(pi.received_quantity || 0) + item.quantity
+        pi.received_quantity = nextRecv
+        await this.db.from('asset_procurement_items').update({ received_quantity: nextRecv }).eq('id', String(pi.id))
+      }
+
+      for (let i = 0; i < item.quantity; i += 1) {
+        const next = await this.computeNextAssetSequence(item.categoryId, String(cat.prefix))
+        const { data: unit, error: uErr } = await this.db
+          .from('assets')
+          .insert({
+            category_id: item.categoryId,
+            code: next.code,
+            sequence_no: next.seq,
+            name: item.name.trim(),
+            brand_type: item.brandType?.trim() || null,
+            pic: item.pic.trim(),
+            location: item.location.trim(),
+            entry_date: receivedDate,
+            purchase_value: Number(item.unitPrice || 0),
+            supplier_name: supplierName,
+            acquisition_source: proc ? 'procurement' : 'direct',
+            procurement_id: proc ? String(proc.id) : null,
+            receipt_id: String(receipt.id),
+            photo_key: item.photoKey?.trim() || null,
+            notes: item.notes?.trim() || null,
+            status: 'active',
+          })
+          .select('*, asset_categories(id, prefix, name)')
+          .single()
+        if (uErr) throw this.toErr(uErr)
+        createdAssets.push(unit as Record<string, unknown>)
+      }
+    }
+
+    if (proc) {
+      const allDone = procItems.every((pi) => Number(pi.received_quantity || 0) >= Number(pi.ordered_quantity || 0))
+      await this.db
+        .from('asset_procurements')
+        .update({ status: allDone ? 'completed' : 'partial', updated_at: new Date().toISOString() })
+        .eq('id', String(proc.id))
+    }
+
+    let actualInitialPaid = 0
+    if (input.paidNow || Number(input.initialPaidAmount || 0) > 0) {
+      let budget = input.paidNow && Number(input.initialPaidAmount || 0) <= 0 ? totalValue : Number(input.initialPaidAmount || 0)
+      for (let i = 0; i < createdAssets.length && budget > 0; i += 1) {
+        const u = createdAssets[i]!
+        const uVal = Number(u.purchase_value || 0)
+        const isLast = i === createdAssets.length - 1
+        const payAmt = isLast
+          ? budget
+          : uVal > 0
+            ? Math.min(budget, uVal)
+            : Math.round(budget / (createdAssets.length - i))
+        if (payAmt <= 0) continue
+        const isFull = uVal > 0 && payAmt >= uVal
+        await this.db.from('asset_payments').insert({
+          payment_no: `${this.generateAssetDocNo('PAY-AST')}-${i + 1}`,
+          asset_id: String(u.id),
+          procurement_id: proc ? String(proc.id) : null,
+          paid_at: receivedDate,
+          amount: payAmt,
+          payment_type: isFull ? 'full' : 'dp',
+          payment_method: input.paymentMethod || 'transfer',
+          funding_source: input.fundingSource || 'company',
+          funder_name: funderName,
+          reference_no: input.paymentReferenceNo?.trim() || input.invoiceNumber?.trim() || receiptNo,
+          proof_key: input.proofKey?.trim() || null,
+          notes: `Pembayaran saat barang masuk (${receiptNo})`,
+        })
+        actualInitialPaid += payAmt
+        budget -= payAmt
+      }
+      if (actualInitialPaid > 0) {
+        await this.db.from('asset_receipts').update({ initial_paid_amount: actualInitialPaid }).eq('id', String(receipt.id))
+      }
+    }
+
+    if (proc) await this.syncAssetProcurementFinancialsDb(String(proc.id))
+    return { receipt: { ...(receipt as Record<string, unknown>), initial_paid_amount: actualInitialPaid }, assets: createdAssets }
+  }
+
+  async deleteAssetReceipt(id: string) {
+    const { data: receipt } = await this.db.from('asset_receipts').select('*').eq('id', id).maybeSingle()
+    if (!receipt) return
+    const { data: linkedAssets } = await this.db
+      .from('assets')
+      .select('id, category_id, code, sequence_no, name, asset_categories(prefix)')
+      .eq('receipt_id', id)
+
+    for (const u of linkedAssets ?? []) {
+      const cat = u.asset_categories as { prefix?: string } | null
+      await this.insertAssetCodeArchive({
+        assetId: null,
+        categoryId: String(u.category_id),
+        prefix: cat?.prefix || this.parseAssetCodePrefix(String(u.code)) || 'A',
+        sequenceNo: Number(u.sequence_no || 1),
+        code: String(u.code),
+        assetName: String(u.name || 'Aset'),
+        reason: 'deleted',
+        newCode: null,
+        notes: `Dihapus bersama barang masuk ${String(receipt.receipt_no || '')}`,
+      })
+    }
+
+    if (receipt.procurement_id) {
+      const { data: procItems } = await this.db
+        .from('asset_procurement_items')
+        .select('*')
+        .eq('procurement_id', receipt.procurement_id)
+      const items = (procItems ?? []) as Array<Record<string, unknown>>
+      for (const u of linkedAssets ?? []) {
+        const match = items.find((pi) => pi.category_id === u.category_id && pi.name === u.name && Number(pi.received_quantity || 0) > 0)
+        if (match) {
+          match.received_quantity = Math.max(0, Number(match.received_quantity || 0) - 1)
+          await this.db.from('asset_procurement_items').update({ received_quantity: match.received_quantity }).eq('id', String(match.id))
+        }
+      }
+      const allDone = items.every((pi) => Number(pi.received_quantity || 0) >= Number(pi.ordered_quantity || 0))
+      const anyRecv = items.some((pi) => Number(pi.received_quantity || 0) > 0)
+      await this.db
+        .from('asset_procurements')
+        .update({ status: allDone ? 'completed' : anyRecv ? 'partial' : 'ordered', updated_at: new Date().toISOString() })
+        .eq('id', receipt.procurement_id)
+    }
+
+    await this.db.from('assets').delete().eq('receipt_id', id)
+    await this.db.from('asset_receipts').delete().eq('id', id)
+    if (receipt.procurement_id) {
+      await this.syncAssetProcurementFinancialsDb(String(receipt.procurement_id))
+    }
+  }
+
+  // ---- Asset Payments Per Unit ----
+  async listAssetPayments(params?: { assetId?: string; procurementId?: string }) {
+    let query = this.db
+      .from('asset_payments')
+      .select('*, assets(id, code, name, brand_type, purchase_value, supplier_name, acquisition_source, asset_categories(prefix, name)), asset_procurements(id, procurement_no, po_number, supplier_name)')
+      .order('paid_at', { ascending: false })
+      .order('created_at', { ascending: false })
+    if (params?.assetId) query = query.eq('asset_id', params.assetId)
+    if (params?.procurementId) query = query.eq('procurement_id', params.procurementId)
+    const { data, error } = await query
+    if (error) throw this.toErr(error, 'Jalankan migrasi 202612220001_asset_full_workflow.sql di Supabase.')
+
+    return ((data ?? []) as Array<Record<string, unknown>>).map((p) => {
+      const a = p.assets as Record<string, unknown> | null
+      const cat = a?.asset_categories as { prefix?: string; name?: string } | null
+      const proc = p.asset_procurements as Record<string, unknown> | null
+      return {
+        ...p,
+        asset_code: a?.code ?? '—',
+        asset_name: a?.name ?? 'Unit Aset',
+        asset_brand: a?.brand_type ?? null,
+        asset_category: cat ? `${cat.prefix} · ${cat.name}` : null,
+        asset_purchase_value: Number(a?.purchase_value || 0),
+        asset_supplier: a?.supplier_name ?? proc?.supplier_name ?? null,
+        acquisition_source: a?.acquisition_source ?? (p.procurement_id ? 'procurement' : 'direct'),
+        procurement_no: proc?.procurement_no ?? null,
+        po_number: proc?.po_number ?? null,
+      }
+    })
+  }
+
+  async createAssetPayment(input: AssetPaymentInput) {
+    const { data: asset } = await this.db.from('assets').select('id, procurement_id').eq('id', input.assetId).maybeSingle()
+    if (!asset) throw new Error('Unit aset tidak ditemukan.')
+    const procId = input.procurementId || (asset.procurement_id ? String(asset.procurement_id) : null)
+    const { data, error } = await this.db
+      .from('asset_payments')
+      .insert({
+        payment_no: this.generateAssetDocNo('PAY-AST'),
+        asset_id: input.assetId,
+        procurement_id: procId,
+        paid_at: new Date(input.paidAt).toISOString().slice(0, 10),
+        amount: Number(input.amount),
+        payment_type: input.paymentType || 'full',
+        payment_method: input.paymentMethod || 'transfer',
+        funding_source: input.fundingSource || 'company',
+        funder_name: input.fundingSource === 'advanced' ? (input.funderName?.trim() || null) : null,
+        reference_no: input.referenceNo?.trim() || null,
+        proof_key: input.proofKey?.trim() || null,
+        notes: input.notes?.trim() || null,
+      })
+      .select('*')
+      .single()
+    if (error) throw this.toErr(error, 'Jalankan migrasi 202612220001_asset_full_workflow.sql di Supabase.')
+    await this.syncAssetProcurementFinancialsDb(procId)
+    return data as Record<string, unknown>
+  }
+
+  async updateAssetPayment(id: string, input: AssetPaymentInput) {
+    const { data: oldRow } = await this.db.from('asset_payments').select('procurement_id').eq('id', id).maybeSingle()
+    const { data: asset } = await this.db.from('assets').select('id, procurement_id').eq('id', input.assetId).maybeSingle()
+    if (!asset) throw new Error('Unit aset tidak ditemukan.')
+    const procId = input.procurementId || (asset.procurement_id ? String(asset.procurement_id) : null)
+    const { data, error } = await this.db
+      .from('asset_payments')
+      .update({
+        asset_id: input.assetId,
+        procurement_id: procId,
+        paid_at: new Date(input.paidAt).toISOString().slice(0, 10),
+        amount: Number(input.amount),
+        payment_type: input.paymentType || 'full',
+        payment_method: input.paymentMethod || 'transfer',
+        funding_source: input.fundingSource || 'company',
+        funder_name: input.fundingSource === 'advanced' ? (input.funderName?.trim() || null) : null,
+        reference_no: input.referenceNo?.trim() || null,
+        proof_key: input.proofKey?.trim() || null,
+        notes: input.notes?.trim() || null,
+      })
+      .eq('id', id)
+      .select('*')
+      .single()
+    if (error) throw this.toErr(error)
+    if (oldRow?.procurement_id) await this.syncAssetProcurementFinancialsDb(String(oldRow.procurement_id))
+    await this.syncAssetProcurementFinancialsDb(procId)
+    return data as Record<string, unknown>
+  }
+
+  async deleteAssetPayment(id: string) {
+    const { data: oldRow } = await this.db.from('asset_payments').select('procurement_id').eq('id', id).maybeSingle()
+    const { error } = await this.db.from('asset_payments').delete().eq('id', id)
+    if (error) throw this.toErr(error)
+    if (oldRow?.procurement_id) await this.syncAssetProcurementFinancialsDb(String(oldRow.procurement_id))
+  }
+
+  // ---- Asset Stocktakes (Stok Opname Keberadaan Unit Aset) ----
+  private async applyAssetStocktakeToUnitsDb(items: Array<{ asset_id: string; check_result: string; actual_location?: string | null }>) {
+    const now = new Date().toISOString()
+    for (const it of items) {
+      const { data: cur } = await this.db.from('assets').select('status, location').eq('id', it.asset_id).maybeSingle()
+      if (!cur) continue
+      const patch: Record<string, unknown> = {
+        audit_status: it.check_result,
+        last_audited_at: now,
+        updated_at: now,
+      }
+      if (it.check_result === 'missing') {
+        patch.status = 'missing'
+      } else {
+        if (cur.status === 'missing') patch.status = 'active'
+        if (it.check_result === 'moved' && it.actual_location) {
+          patch.location = it.actual_location
+        }
+      }
+      await this.db.from('assets').update(patch).eq('id', it.asset_id)
+    }
+  }
+
+  async listAssetStocktakes(params?: { status?: string }) {
+    let query = this.db
+      .from('asset_stocktakes')
+      .select('*, scope_category:asset_categories(prefix, name), items:asset_stocktake_items(*)')
+      .order('reference_at', { ascending: false })
+      .order('created_at', { ascending: false })
+    if (params?.status && params.status !== 'all') query = query.eq('status', params.status)
+    const { data, error } = await query
+    if (error) throw this.toErr(error, 'Jalankan migrasi 202612220001_asset_full_workflow.sql di Supabase.')
+
+    return ((data ?? []) as Array<Record<string, unknown>>).map((st) => {
+      const items = (st.items as Array<Record<string, unknown>> | undefined) ?? []
+      const cat = st.scope_category as { prefix?: string; name?: string } | null
+      return {
+        ...st,
+        items,
+        scope_category_name: cat ? `${cat.prefix} · ${cat.name}` : null,
+        summary: {
+          total: items.length,
+          found: items.filter((i) => i.check_result === 'found').length,
+          missing: items.filter((i) => i.check_result === 'missing').length,
+          damaged: items.filter((i) => i.check_result === 'damaged').length,
+          moved: items.filter((i) => i.check_result === 'moved').length,
+        },
+      }
+    })
+  }
+
+  async createAssetStocktake(input: AssetStocktakeCreateInput) {
+    const now = new Date().toISOString()
+    const { data: assetRows } = await this.db
+      .from('assets')
+      .select('id, code, name, location, pic')
+      .in('id', input.items.map((i) => i.assetId))
+    const assetMap = new Map(((assetRows ?? []) as Array<Record<string, unknown>>).map((a) => [String(a.id), a]))
+
+    const { data: st, error: stErr } = await this.db
+      .from('asset_stocktakes')
+      .insert({
+        stocktake_no: this.generateAssetDocNo('SO-AST'),
+        reference_at: input.referenceAt ? new Date(input.referenceAt).toISOString().slice(0, 10) : now.slice(0, 10),
+        officer_name: input.officerName.trim(),
+        scope_location: input.scopeLocation?.trim() || null,
+        scope_category_id: input.scopeCategoryId || null,
+        status: input.finalizeNow ? 'completed' : 'pending_review',
+        notes: input.notes?.trim() || null,
+        finalized_at: input.finalizeNow ? now : null,
+      })
+      .select('*')
+      .single()
+    if (stErr) throw this.toErr(stErr, 'Jalankan migrasi 202612220001_asset_full_workflow.sql di Supabase.')
+
+    const itemRows = input.items.map((it) => {
+      const a = assetMap.get(it.assetId)
+      return {
+        stocktake_id: st.id,
+        asset_id: it.assetId,
+        asset_code: String(a?.code || '—'),
+        asset_name: String(a?.name || 'Aset'),
+        expected_location: String(a?.location || '-'),
+        expected_pic: String(a?.pic || '-'),
+        check_result: it.checkResult,
+        actual_location: it.actualLocation?.trim() || null,
+        notes: it.notes?.trim() || null,
+      }
+    })
+    const { error: iErr } = await this.db.from('asset_stocktake_items').insert(itemRows)
+    if (iErr) throw this.toErr(iErr)
+
+    if (input.finalizeNow) {
+      await this.applyAssetStocktakeToUnitsDb(itemRows)
+    }
+    return st as Record<string, unknown>
+  }
+
+  async updateAssetStocktake(id: string, input: AssetStocktakeCreateInput) {
+    const now = new Date().toISOString()
+    const { data: existing } = await this.db.from('asset_stocktakes').select('status').eq('id', id).maybeSingle()
+    if (!existing) throw new Error('Sesi stok opname aset tidak ditemukan.')
+    const nextStatus = input.finalizeNow ? 'completed' : existing.status
+
+    const { data: assetRows } = await this.db
+      .from('assets')
+      .select('id, code, name, location, pic')
+      .in('id', input.items.map((i) => i.assetId))
+    const assetMap = new Map(((assetRows ?? []) as Array<Record<string, unknown>>).map((a) => [String(a.id), a]))
+
+    const { data: st, error: stErr } = await this.db
+      .from('asset_stocktakes')
+      .update({
+        officer_name: input.officerName.trim(),
+        reference_at: input.referenceAt ? new Date(input.referenceAt).toISOString().slice(0, 10) : now.slice(0, 10),
+        scope_location: input.scopeLocation?.trim() || null,
+        scope_category_id: input.scopeCategoryId || null,
+        status: nextStatus,
+        notes: input.notes?.trim() || null,
+        finalized_at: nextStatus === 'completed' ? now : null,
+      })
+      .eq('id', id)
+      .select('*')
+      .single()
+    if (stErr) throw this.toErr(stErr)
+
+    await this.db.from('asset_stocktake_items').delete().eq('stocktake_id', id)
+    const itemRows = input.items.map((it) => {
+      const a = assetMap.get(it.assetId)
+      return {
+        stocktake_id: id,
+        asset_id: it.assetId,
+        asset_code: String(a?.code || '—'),
+        asset_name: String(a?.name || 'Aset'),
+        expected_location: String(a?.location || '-'),
+        expected_pic: String(a?.pic || '-'),
+        check_result: it.checkResult,
+        actual_location: it.actualLocation?.trim() || null,
+        notes: it.notes?.trim() || null,
+      }
+    })
+    await this.db.from('asset_stocktake_items').insert(itemRows)
+
+    if (nextStatus === 'completed') {
+      await this.applyAssetStocktakeToUnitsDb(itemRows)
+    }
+    return st as Record<string, unknown>
+  }
+
+  async finalizeAssetStocktake(id: string) {
+    const now = new Date().toISOString()
+    const { data: items } = await this.db
+      .from('asset_stocktake_items')
+      .select('asset_id, check_result, actual_location')
+      .eq('stocktake_id', id)
+    const { data: st, error } = await this.db
+      .from('asset_stocktakes')
+      .update({ status: 'completed', finalized_at: now })
+      .eq('id', id)
+      .select('*')
+      .single()
+    if (error) throw this.toErr(error)
+    await this.applyAssetStocktakeToUnitsDb(
+      ((items ?? []) as Array<{ asset_id: string; check_result: string; actual_location?: string | null }>),
+    )
+    return st as Record<string, unknown>
+  }
+
+  async deleteAssetStocktake(id: string) {
+    const { error } = await this.db.from('asset_stocktakes').delete().eq('id', id)
+    if (error) throw this.toErr(error)
   }
 }

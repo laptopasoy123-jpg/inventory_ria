@@ -19,7 +19,7 @@ export interface ExportableAsset {
   purchase_value?: number
   photo_key?: string | null
   notes?: string | null
-  status: 'active' | 'sold' | 'disposed' | 'other_out'
+  status: 'active' | 'missing' | 'sold' | 'disposed' | 'other_out'
   exit_date: string | null
   exit_type: 'sold' | 'disposed' | 'other_out' | null
   exit_value: number

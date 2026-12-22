@@ -3,6 +3,7 @@ import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   AlertTriangle,
+  Archive,
   ArchiveX,
   ArrowRightLeft,
   BadgeDollarSign,
@@ -17,6 +18,7 @@ import {
   Landmark,
   LogOut,
   Plus,
+  ReceiptText,
   RefreshCw,
   RotateCcw,
   Save,
@@ -38,112 +40,62 @@ import {
   formatCurrency,
   formatDate,
   formatNumber,
+  getApiCacheVersion,
   invalidateApiCache,
   uploadAttachment,
 } from '@/lib/api'
+import {
+  assetArchiveReasonLabel,
+  assetAuditLabel,
+  assetExitLabel,
+  assetPaymentStatusLabel,
+  assetStatusLabel,
+  todayIso,
+  type AssetCategory,
+  type AssetCodeArchive,
+  type AssetExitType,
+  type AssetRecord,
+  type AssetRefOption,
+  type AssetStatus,
+  type AssetSummaryPayload,
+} from '@/lib/asset-helpers'
 
 type AssetTab = 'list' | 'exits'
-type AssetStatus = 'active' | 'sold' | 'disposed' | 'other_out'
-type AssetExitType = 'sold' | 'disposed' | 'other_out'
-
-interface AssetCategory {
-  id: string
-  prefix: string
-  name: string
-  active: boolean
-}
-
-interface AssetRefOption {
-  id: string
-  name: string
-  active: boolean
-}
-
-interface AssetRecord {
-  id: string
-  category_id: string
-  code: string
-  sequence_no: number
-  name: string
-  brand_type: string | null
-  pic: string
-  location: string
-  entry_date: string
-  purchase_value?: number
-  photo_key?: string | null
-  notes: string | null
-  status: AssetStatus
-  exit_date: string | null
-  exit_type: AssetExitType | null
-  exit_destination: string | null
-  exit_value: number
-  exit_notes: string | null
-  created_at: string
-  updated_at: string
-  asset_categories?: { id: string; prefix: string; name: string } | null
-}
-
-interface AssetSummaryPayload {
-  categories: AssetCategory[]
-  locations: AssetRefOption[]
-  pics: AssetRefOption[]
-  assets: AssetRecord[]
-  nextCodes: Record<string, string>
-  stats: {
-    total: number
-    active: number
-    exited: number
-    sold: number
-    disposed: number
-    other_out: number
-    totalAssetValue?: number
-    activeAssetValue?: number
-    exitedAssetValue?: number
-    totalSoldValue: number
-    byCategory: Array<{
-      category_id: string
-      prefix: string
-      name: string
-      total: number
-      active: number
-      exited: number
-    }>
-    byLocation: Array<{
-      location: string
-      total: number
-      active: number
-      exited: number
-    }>
-  }
-}
 
 const route = useRoute()
 const router = useRouter()
 const toast = useToast()
 
-const todayIso = () => {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-
 const activeTab = ref<AssetTab>('list')
 const loading = ref(true)
 const loadError = ref('')
 const saving = ref(false)
+let lastCacheVer = -1
 
 const categories = ref<AssetCategory[]>([])
 const locations = ref<AssetRefOption[]>([])
 const pics = ref<AssetRefOption[]>([])
 const assets = ref<AssetRecord[]>([])
+const codeArchives = ref<AssetCodeArchive[]>([])
 const nextCodes = ref<Record<string, string>>({})
 const stats = ref<AssetSummaryPayload['stats']>({
   total: 0,
   active: 0,
+  missing: 0,
   exited: 0,
   sold: 0,
   disposed: 0,
   other_out: 0,
+  totalAssetValue: 0,
+  activeAssetValue: 0,
+  exitedAssetValue: 0,
   totalSoldValue: 0,
+  totalPaidValue: 0,
+  totalUnpaidValue: 0,
+  activeProcurements: 0,
+  totalReceipts: 0,
+  totalStocktakes: 0,
+  archivedCodesCount: 0,
   byCategory: [],
   byLocation: [],
 })
@@ -208,7 +160,7 @@ function syncFromRoute() {
   if (typeof route.query.location === 'string' && route.query.location) {
     locationFilter.value = route.query.location
   }
-  if (typeof route.query.status === 'string' && ['active', 'sold', 'disposed', 'other_out'].includes(route.query.status)) {
+  if (typeof route.query.status === 'string' && ['active', 'missing', 'sold', 'disposed', 'other_out'].includes(route.query.status)) {
     statusFilter.value = route.query.status as AssetStatus
   }
   if (typeof route.query.exitType === 'string' && ['sold', 'disposed', 'other_out'].includes(route.query.exitType)) {
@@ -246,6 +198,8 @@ watch([search, categoryFilter, locationFilter, statusFilter, exitTypeFilter, act
 })
 
 async function fetchAssets(force = false) {
+  const curVer = getApiCacheVersion()
+  if (!force && lastCacheVer === curVer && !loading.value) return
   if (force) invalidateApiCache('/api/assets')
   loading.value = true
   loadError.value = ''
@@ -255,8 +209,10 @@ async function fetchAssets(force = false) {
     locations.value = res.data.locations || []
     pics.value = res.data.pics || []
     assets.value = res.data.assets || []
+    codeArchives.value = res.data.codeArchives || []
     nextCodes.value = res.data.nextCodes || {}
     stats.value = res.data.stats
+    lastCacheVer = getApiCacheVersion()
     if (route.query.action === 'new') {
       openCreateAsset()
       void router.replace({ name: 'assets' })
@@ -271,65 +227,71 @@ async function fetchAssets(force = false) {
   }
 }
 
-onMounted(() => void fetchAssets())
-onActivated(() => void fetchAssets())
+onMounted(() => void fetchAssets(true))
+onActivated(() => void fetchAssets(false))
 
-function statusLabel(status: string) {
-  const map: Record<string, string> = {
-    active: 'Aktif',
-    sold: 'Dijual',
-    disposed: 'Dimusnahkan',
-    other_out: 'Keluar Lain',
-  }
-  return map[status] || status
-}
-
-function exitDirectionLabel(type?: string | null) {
-  const map: Record<string, string> = {
-    sold: 'Dijual',
-    disposed: 'Dimusnahkan',
-    other_out: 'Keluar Lainnya',
-  }
-  return (type && map[type]) || '—'
-}
+const statusLabel = assetStatusLabel
+const exitDirectionLabel = assetExitLabel
 
 function categoryNameOf(asset: AssetRecord) {
   if (asset.asset_categories) {
     return `${asset.asset_categories.prefix} · ${asset.asset_categories.name}`
   }
   const cat = categories.value.find((c) => c.id === asset.category_id)
-  return cat ? `${cat.prefix} · ${cat.name}` : '—'
+  return cat ? `${cat.prefix} · ${cat.name}` : '-'
 }
 
-// Compute latest existing asset code & next sequential code per category directly from live asset list
+// Compute latest used code & next sequential code per category considering BOTH live assets AND codeArchives
 function formatAssetCode(prefix: string, seq: number) {
   return `${prefix.toUpperCase()}-${String(seq).padStart(3, '0')}`
 }
 
 const categoryCodeStats = computed(() => {
-  const map = new Map<string, { lastSeq: number; lastCode: string | null; nextCode: string }>()
+  const map = new Map<string, { lastSeq: number; lastCode: string | null; nextCode: string; archivedCount: number }>()
+  const usedCodes = new Set<string>()
+  for (const a of assets.value) usedCodes.add(String(a.code || '').toUpperCase())
+  for (const arch of codeArchives.value) usedCodes.add(String(arch.code || '').toUpperCase())
+
   for (const c of categories.value) {
+    const pfx = c.prefix.toUpperCase()
     let maxSeq = 0
     let lastCode: string | null = null
+    let archivedCount = 0
+
     for (const a of assets.value) {
-      if (a.category_id !== c.id) continue
-      const seqNum = Number(a.sequence_no || 0)
-      const m = String(a.code || '').match(/(\d+)$/)
-      const seq = Math.max(seqNum, m ? Number(m[1]) : 0)
+      const upper = String(a.code || '').toUpperCase()
+      const pMatch = upper.match(/^([A-Z]+)-(\d+)$/)
+      if (a.category_id !== c.id && pMatch?.[1] !== pfx) continue
+      const seq = Math.max(Number(a.sequence_no || 0), pMatch ? Number(pMatch[2]) : 0)
       if (seq > maxSeq) {
         maxSeq = seq
         lastCode = a.code
       }
     }
+
+    for (const arch of codeArchives.value) {
+      const upper = String(arch.code || '').toUpperCase()
+      const pMatch = upper.match(/^([A-Z]+)-(\d+)$/)
+      if (arch.category_id !== c.id && arch.prefix.toUpperCase() !== pfx && pMatch?.[1] !== pfx) continue
+      archivedCount += 1
+      const seq = Math.max(Number(arch.sequence_no || 0), pMatch ? Number(pMatch[2]) : 0)
+      if (seq > maxSeq) {
+        maxSeq = seq
+        lastCode = `${arch.code} (Arsip)`
+      }
+    }
+
     const serverNext = nextCodes.value[c.id]
     const serverMatch = serverNext ? serverNext.match(/(\d+)$/) : null
     const serverNextSeq = serverMatch ? Number(serverMatch[1]) : 0
-    const nextSeq = Math.max(maxSeq + 1, serverNextSeq || 1)
-    map.set(c.id, {
-      lastSeq: maxSeq,
-      lastCode,
-      nextCode: formatAssetCode(c.prefix, nextSeq),
-    })
+    let nextSeq = Math.max(maxSeq + 1, serverNextSeq || 1)
+    let nextCode = formatAssetCode(pfx, nextSeq)
+    while (usedCodes.has(nextCode)) {
+      nextSeq += 1
+      nextCode = formatAssetCode(pfx, nextSeq)
+    }
+
+    map.set(c.id, { lastSeq: maxSeq, lastCode, nextCode, archivedCount })
   }
   return map
 })
@@ -342,14 +304,14 @@ const categorySelectOptions = computed(() =>
       const info = categoryCodeStats.value.get(c.id)
       return {
         value: c.id,
-        label: `${c.prefix} — ${c.name}`,
+        label: `${c.prefix} : ${c.name}`,
         sublabel: info?.lastCode ? `Kode terakhir: ${info.lastCode}` : 'Belum ada aset di kategori ini',
         badge: info?.nextCode || `${c.prefix}-001`,
       }
     }),
 )
 
-const activeAssetsList = computed(() => assets.value.filter((a) => a.status === 'active'))
+const activeAssetsList = computed(() => assets.value.filter((a) => a.status === 'active' || a.status === 'missing'))
 
 const exitAssetSelectOptions = computed(() => {
   const list = [...activeAssetsList.value]
@@ -358,7 +320,7 @@ const exitAssetSelectOptions = computed(() => {
   }
   return list.map((a) => ({
     value: a.id,
-    label: `${a.code} — ${a.name}`,
+    label: `${a.code} : ${a.name}`,
     sublabel: `${a.brand_type ? `${a.brand_type} · ` : ''}${a.pic} · ${a.location}`,
     badge: categoryNameOf(a),
   }))
@@ -388,7 +350,7 @@ const categoryFilterOptions = computed(() => [
   { value: 'all', label: 'Semua Kategori' },
   ...categories.value.map((c) => ({
     value: c.id,
-    label: `${c.prefix} — ${c.name}`,
+    label: `${c.prefix} : ${c.name}`,
     badge: String(stats.value.byCategory.find((b) => b.category_id === c.id)?.total ?? 0),
   })),
 ])
@@ -405,6 +367,7 @@ const locationFilterOptions = computed(() => {
 const statusFilterOptions = [
   { value: 'all', label: 'Semua Status' },
   { value: 'active', label: 'Aktif' },
+  { value: 'missing', label: 'Hilang (Opname)' },
   { value: 'sold', label: 'Dijual' },
   { value: 'disposed', label: 'Dimusnahkan' },
   { value: 'other_out', label: 'Keluar Lainnya' },
@@ -459,7 +422,7 @@ const filteredAssets = computed(() => {
 const exitedAssets = computed(() => {
   const q = search.value.trim().toLowerCase()
   return assets.value
-    .filter((a) => a.status !== 'active')
+    .filter((a) => a.status === 'sold' || a.status === 'disposed' || a.status === 'other_out')
     .filter((a) => {
       if (categoryFilter.value !== 'all' && a.category_id !== categoryFilter.value) return false
       if (exitTypeFilter.value !== 'all' && a.exit_type !== exitTypeFilter.value) return false
@@ -629,7 +592,7 @@ async function submitAsset() {
 }
 
 async function removeAsset(a: AssetRecord) {
-  if (!window.confirm(`Hapus aset ${a.code} — "${a.name}" secara permanen?`)) return
+  if (!window.confirm(`Hapus aset ${a.code} (${a.name}) secara permanen? Kode ${a.code} akan dikunci di Arsip Kode Terpakai.`)) return
   try {
     await api(`/api/assets/${a.id}`, { method: 'DELETE' })
     toast.success(`Aset ${a.code} berhasil dihapus`, 'Aset Dihapus')
@@ -696,7 +659,7 @@ async function submitAssetExit() {
 }
 
 async function restoreAssetToActive(a: AssetRecord) {
-  if (!window.confirm(`Kembalikan aset ${a.code} — "${a.name}" ke status Aktif?`)) return
+  if (!window.confirm(`Kembalikan aset ${a.code} (${a.name}) ke status Aktif?`)) return
   try {
     await api(`/api/assets/${a.id}/restore`, { method: 'POST' })
     showDetailModal.value = false
@@ -1100,7 +1063,7 @@ function exportAssetsCsv() {
     <BaseModal
       :open="showAssetModal"
       :title="editingAsset ? `Ubah Data Aset (${editingAsset.code})` : 'Masukkan Aset Baru'"
-      subtitle="Pilih kategori terlebih dahulu — kode barang otomatis berurutan sesuai huruf kategori."
+      subtitle="Pilih kategori terlebih dahulu. Kode barang otomatis berurutan dan kode lama yang dipindah masuk Arsip Kode."
       size="lg"
       @close="showAssetModal = false"
     >
@@ -1114,7 +1077,7 @@ function exportAssetsCsv() {
               class="inline-link-btn"
               @click="() => { showAssetModal = false; router.push({ name: 'assets-settings', query: { tab: 'categories' } }) }"
             >
-              <Settings2 :size="12" /> Atur Kategori
+              <Settings2 :size="12" aria-hidden="true" /> Atur Kategori
             </button>
           </div>
           <ModernSelect
@@ -1126,17 +1089,29 @@ function exportAssetsCsv() {
           />
         </div>
 
-        <div class="asset-code-preview-box">
+        <div class="asset-code-preview-box" :class="{ 'is-moving': editingAsset && editingAsset.category_id !== assetForm.categoryId }">
           <div class="asset-code-preview-left">
-            <span>{{ editingAsset ? 'Kode Aset & Kode Terakhir' : 'Kode Barang Otomatis' }}</span>
-            <small v-if="editingAsset && editingAsset.category_id === assetForm.categoryId">
-              Kode aset ini <strong>{{ editingAsset.code }}</strong> · Kode terakhir di daftar kategori
+            <span>
+              {{
+                editingAsset && editingAsset.category_id !== assetForm.categoryId
+                  ? 'Perpindahan Kategori & Arsip Kode'
+                  : editingAsset
+                    ? 'Kode Aset & Kode Terakhir'
+                    : 'Kode Barang Otomatis'
+              }}
+            </span>
+            <small v-if="editingAsset && editingAsset.category_id !== assetForm.categoryId">
+              Kode lama <strong>{{ editingAsset.code }}</strong> akan dikunci di <strong>Arsip Kode Terpakai</strong> (tidak bisa dipakai ulang),
+              dan aset ini otomatis mendapat kode baru <strong>{{ previewAutoCode }}</strong>.
+            </small>
+            <small v-else-if="editingAsset && editingAsset.category_id === assetForm.categoryId">
+              Kode aset ini <strong>{{ editingAsset.code }}</strong> · Kode terakhir di kategori
               <strong>{{ selectedCategoryForForm?.name || 'ini' }}</strong>:
               <strong>{{ lastCodeForFormCategory || editingAsset.code }}</strong>.
             </small>
             <small v-else-if="selectedCategoryForForm">
               <template v-if="lastCodeForFormCategory">
-                Kode terakhir di daftar: <strong>{{ lastCodeForFormCategory }}</strong> · Aset baru otomatis menjadi
+                Kode terakhir (aktif/arsip): <strong>{{ lastCodeForFormCategory }}</strong> · Aset baru otomatis menjadi
                 <strong>{{ previewAutoCode }}</strong>.
               </template>
               <template v-else>
@@ -1147,11 +1122,14 @@ function exportAssetsCsv() {
             <small v-else>Pilih kategori untuk melihat kode terakhir dan kode otomatis berikutnya.</small>
           </div>
           <div class="asset-code-preview-right">
-            <span v-if="selectedCategoryForForm" class="asset-last-code-chip" title="Kode terakhir di daftar aset untuk kategori ini">
-              Terakhir: {{ lastCodeForFormCategory || '—' }}
+            <span v-if="editingAsset && editingAsset.category_id !== assetForm.categoryId" class="asset-last-code-chip archived-hint">
+              Arsip: {{ editingAsset.code }}
+            </span>
+            <span v-else-if="selectedCategoryForForm" class="asset-last-code-chip" title="Kode terakhir di daftar atau arsip untuk kategori ini">
+              Terakhir: {{ lastCodeForFormCategory || '-' }}
             </span>
             <div class="asset-code-badge">
-              <Hash :size="14" />
+              <Hash :size="14" aria-hidden="true" />
               <span>{{ previewAutoCode }}</span>
             </div>
           </div>
@@ -1362,7 +1340,7 @@ function exportAssetsCsv() {
     <!-- MODAL 3: DETAIL INFORMASI ASET -->
     <BaseModal
       :open="showDetailModal"
-      :title="detailAsset ? `${detailAsset.code} — ${detailAsset.name}` : 'Detail Aset'"
+      :title="detailAsset ? `${detailAsset.code} : ${detailAsset.name}` : 'Detail Aset'"
       size="lg"
       @close="showDetailModal = false"
     >
@@ -1371,6 +1349,9 @@ function exportAssetsCsv() {
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span class="asset-code-badge" style="font-size:14px;padding:5px 12px;">{{ detailAsset.code }}</span>
             <span class="tag-pill">{{ categoryNameOf(detailAsset) }}</span>
+            <span class="tag-pill">
+              {{ detailAsset.acquisition_source === 'procurement' ? `Via PO${detailAsset.po_number ? ` ${detailAsset.po_number}` : ''}` : 'Masuk Langsung' }}
+            </span>
           </div>
           <span class="asset-status-pill" :class="detailAsset.status">{{ statusLabel(detailAsset.status) }}</span>
         </div>
@@ -1388,7 +1369,7 @@ function exportAssetsCsv() {
           </div>
           <div class="asset-info-cell">
             <small>Merk / Tipe</small>
-            <strong>{{ detailAsset.brand_type || '—' }}</strong>
+            <strong>{{ detailAsset.brand_type || '-' }}</strong>
           </div>
           <div class="asset-info-cell">
             <small>PIC (Penanggung Jawab)</small>
@@ -1399,16 +1380,26 @@ function exportAssetsCsv() {
             <strong>{{ detailAsset.location }}</strong>
           </div>
           <div class="asset-info-cell">
-            <small>Tanggal Barang Masuk</small>
-            <strong>{{ formatDate(detailAsset.entry_date) }}</strong>
+            <small>Tanggal Masuk &amp; Supplier</small>
+            <strong>{{ formatDate(detailAsset.entry_date) }} · {{ detailAsset.supplier_name || 'Tanpa supplier' }}</strong>
           </div>
           <div class="asset-info-cell">
-            <small>Nilai Aset / Perolehan</small>
-            <strong style="color:#0b7d72;">{{ formatCurrency(detailAsset.purchase_value || 0) }}</strong>
+            <small>Nilai Perolehan &amp; Pembayaran</small>
+            <strong style="color:#0b7d72;">
+              {{ formatCurrency(detailAsset.purchase_value || 0) }}
+              <span class="table-sub" style="display:block;font-weight:600;">
+                {{ assetPaymentStatusLabel(detailAsset.payment_status) }} · Bayar {{ formatCurrency(detailAsset.paid_amount || 0) }}
+              </span>
+            </strong>
           </div>
           <div class="asset-info-cell">
-            <small>Tanggal Barang Keluar</small>
-            <strong>{{ detailAsset.exit_date ? formatDate(detailAsset.exit_date) : 'Belum Keluar (Aktif)' }}</strong>
+            <small>Verifikasi Stok Opname</small>
+            <strong>
+              {{ assetAuditLabel(detailAsset.audit_status) }}
+              <span v-if="detailAsset.last_audited_at" class="table-sub" style="display:block;">
+                {{ formatDate(detailAsset.last_audited_at) }}
+              </span>
+            </strong>
           </div>
           <div class="asset-info-cell">
             <small>Status Saat Ini</small>
@@ -1416,11 +1407,26 @@ function exportAssetsCsv() {
           </div>
           <div class="asset-info-cell" style="grid-column:1 / -1;">
             <small>Keterangan Aset</small>
-            <strong>{{ detailAsset.notes || '—' }}</strong>
+            <strong>{{ detailAsset.notes || '-' }}</strong>
           </div>
         </div>
 
-        <div v-if="detailAsset.status !== 'active'" class="asset-exit-detail-box">
+        <!-- Riwayat Arsip Kode Unit Ini -->
+        <div v-if="detailAsset.code_history?.length" class="asset-code-history-box">
+          <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;">
+            <Archive :size="14" aria-hidden="true" />
+            <strong>Riwayat Perpindahan / Arsip Kode Unit Ini</strong>
+          </div>
+          <div v-for="h in detailAsset.code_history" :key="h.id" class="code-history-row">
+            <span class="asset-code-pill archived xs">{{ h.code }}</span>
+            <span>&rarr;</span>
+            <span class="asset-code-pill xs">{{ h.new_code || detailAsset.code }}</span>
+            <span class="tag-pill">{{ assetArchiveReasonLabel(h.reason) }}</span>
+            <small class="table-sub">{{ formatDate(h.archived_at) }}{{ h.notes ? ` · ${h.notes}` : '' }}</small>
+          </div>
+        </div>
+
+        <div v-if="detailAsset.status === 'sold' || detailAsset.status === 'disposed' || detailAsset.status === 'other_out'" class="asset-exit-detail-box">
           <strong>Informasi Barang Keluar</strong>
           <div class="asset-info-grid">
             <div class="asset-info-cell">
@@ -1429,7 +1435,7 @@ function exportAssetsCsv() {
             </div>
             <div class="asset-info-cell">
               <small>Tanggal Keluar</small>
-              <strong>{{ detailAsset.exit_date ? formatDate(detailAsset.exit_date) : '—' }}</strong>
+              <strong>{{ detailAsset.exit_date ? formatDate(detailAsset.exit_date) : '-' }}</strong>
             </div>
             <div v-if="detailAsset.exit_type === 'sold'" class="asset-info-cell">
               <small>Nilai Penjualan</small>
@@ -1440,15 +1446,22 @@ function exportAssetsCsv() {
               :style="detailAsset.exit_type !== 'sold' ? 'grid-column:1 / -1;' : ''"
             >
               <small>Keterangan Keluar</small>
-              <strong>{{ detailAsset.exit_notes || '—' }}</strong>
+              <strong>{{ detailAsset.exit_notes || '-' }}</strong>
             </div>
           </div>
         </div>
       </div>
 
       <template v-if="detailAsset" #footer>
+        <button
+          type="button"
+          class="secondary-button"
+          @click="() => { showDetailModal = false; router.push({ name: 'assets-payments', query: { assetId: detailAsset!.id } }) }"
+        >
+          <ReceiptText :size="14" aria-hidden="true" /> Pembayaran Unit
+        </button>
         <button type="button" class="secondary-button" @click="() => { showDetailModal = false; openEditAsset(detailAsset!) }">
-          <Edit3 :size="14" /> Ubah Aset
+          <Edit3 :size="14" aria-hidden="true" /> Ubah Aset
         </button>
         <button
           v-if="detailAsset.status === 'active'"
@@ -1456,14 +1469,19 @@ function exportAssetsCsv() {
           class="primary-button"
           @click="() => { showDetailModal = false; openExitModal(detailAsset!) }"
         >
-          <LogOut :size="14" /> Catat Aset Keluar
+          <LogOut :size="14" aria-hidden="true" /> Catat Aset Keluar
         </button>
         <template v-else>
-          <button type="button" class="secondary-button" @click="() => { showDetailModal = false; openExitModal(detailAsset!) }">
-            <Edit3 :size="14" /> Ubah Info Keluar
+          <button
+            v-if="detailAsset.status !== 'missing'"
+            type="button"
+            class="secondary-button"
+            @click="() => { showDetailModal = false; openExitModal(detailAsset!) }"
+          >
+            <Edit3 :size="14" aria-hidden="true" /> Ubah Info Keluar
           </button>
-          <button type="button" class="secondary-button" @click="restoreAssetToActive(detailAsset!)">
-            <RotateCcw :size="14" /> Kembalikan ke Aktif
+          <button type="button" class="primary-button" @click="restoreAssetToActive(detailAsset!)">
+            <RotateCcw :size="14" aria-hidden="true" /> {{ detailAsset.status === 'missing' ? 'Tandai Ditemukan (Aktif)' : 'Kembalikan ke Aktif' }}
           </button>
         </template>
       </template>

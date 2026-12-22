@@ -3,7 +3,11 @@ import type {
   AssetExitInput,
   AssetInput,
   AssetLocationInput,
+  AssetPaymentInput,
   AssetPicInput,
+  AssetProcurementInput,
+  AssetReceiptInput,
+  AssetStocktakeCreateInput,
   CategoryInput,
   ConditionTransferInput,
   DepartmentInput,
@@ -134,31 +138,49 @@ export interface InventoryService {
     locations: Record<string, unknown>[]
     pics: Record<string, unknown>[]
     assets: Record<string, unknown>[]
+    codeArchives: Record<string, unknown>[]
     nextCodes: Record<string, string>
     stats: {
       total: number
       active: number
+      missing: number
       exited: number
       sold: number
       disposed: number
       other_out: number
+      totalAssetValue: number
+      activeAssetValue: number
+      exitedAssetValue: number
       totalSoldValue: number
+      totalPaidValue: number
+      totalUnpaidValue: number
+      activeProcurements: number
+      totalReceipts: number
+      totalStocktakes: number
+      archivedCodesCount: number
       byCategory: Array<{
         category_id: string
         prefix: string
         name: string
         total: number
         active: number
+        missing: number
         exited: number
+        totalValue: number
+        activeValue: number
       }>
       byLocation: Array<{
         location: string
         total: number
         active: number
+        missing: number
         exited: number
+        totalValue: number
+        activeValue: number
       }>
     }
   }>
+  listAssetCodeArchives(): Promise<Record<string, unknown>[]>
   saveAssetCategory(id: string | null, input: AssetCategoryInput): Promise<Record<string, unknown>>
   deleteAssetCategory(id: string): Promise<void>
   saveAssetLocation(id: string | null, input: AssetLocationInput): Promise<Record<string, unknown>>
@@ -169,6 +191,31 @@ export interface InventoryService {
   deleteAsset(id: string): Promise<void>
   recordAssetExit(id: string, input: AssetExitInput): Promise<Record<string, unknown>>
   restoreAsset(id: string): Promise<Record<string, unknown>>
+
+  // Asset Procurements (Pengadaan Aset)
+  listAssetProcurements(params?: { status?: string; search?: string }): Promise<Record<string, unknown>[]>
+  createAssetProcurement(input: AssetProcurementInput): Promise<Record<string, unknown>>
+  updateAssetProcurement(id: string, input: AssetProcurementInput): Promise<Record<string, unknown>>
+  updateAssetProcurementStatus(id: string, status: string, cancelNote?: string): Promise<void>
+  deleteAssetProcurement(id: string): Promise<void>
+
+  // Asset Receipts (Barang Masuk Via PO & Langsung Non-PO)
+  listAssetReceipts(params?: { search?: string }): Promise<Record<string, unknown>[]>
+  createAssetReceipt(input: AssetReceiptInput): Promise<{ receipt: Record<string, unknown>; assets: Record<string, unknown>[] }>
+  deleteAssetReceipt(id: string): Promise<void>
+
+  // Asset Payments Per Unit (History Pembayaran Per Unit)
+  listAssetPayments(params?: { assetId?: string; procurementId?: string }): Promise<Record<string, unknown>[]>
+  createAssetPayment(input: AssetPaymentInput): Promise<Record<string, unknown>>
+  updateAssetPayment(id: string, input: AssetPaymentInput): Promise<Record<string, unknown>>
+  deleteAssetPayment(id: string): Promise<void>
+
+  // Asset Stocktakes (Stok Opname Keberadaan Unit / Hilang)
+  listAssetStocktakes(params?: { status?: string }): Promise<Record<string, unknown>[]>
+  createAssetStocktake(input: AssetStocktakeCreateInput): Promise<Record<string, unknown>>
+  updateAssetStocktake(id: string, input: AssetStocktakeCreateInput): Promise<Record<string, unknown>>
+  finalizeAssetStocktake(id: string): Promise<Record<string, unknown>>
+  deleteAssetStocktake(id: string): Promise<void>
 }
 
 export type StockConditionMap = Record<StockCondition, number>

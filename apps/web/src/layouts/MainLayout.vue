@@ -84,16 +84,30 @@ const assetNavGroups = [
     ],
   },
   {
-    section: 'Operasional Aset',
+    section: 'Stok & Audit',
     items: [
-      { name: 'assets', label: 'Daftar & Input Aset', icon: FolderKanban },
-      { name: 'assets-out', label: 'Rekap Aset Keluar', icon: LogOut },
+      { name: 'assets', label: 'Daftar Aset', icon: FolderKanban },
+      { name: 'assets-stocktakes', label: 'Stok Opname Aset', icon: ClipboardCheck },
+    ],
+  },
+  {
+    section: 'Pengadaan & Arus Aset',
+    items: [
+      { name: 'assets-procurements', label: 'Pengadaan Aset', icon: ShoppingBag },
+      { name: 'assets-receipts', label: 'Barang Masuk Aset', icon: PackagePlus },
+      { name: 'assets-out', label: 'Aset Keluar', icon: LogOut },
+    ],
+  },
+  {
+    section: 'Keuangan',
+    items: [
+      { name: 'assets-payments', label: 'Pembayaran Aset', icon: ReceiptText },
     ],
   },
   {
     section: 'Konfigurasi',
     items: [
-      { name: 'assets-settings', label: 'Pengaturan Aset', icon: Settings2 },
+      { name: 'assets-settings', label: 'Pengaturan & Arsip Kode', icon: Settings2 },
       { name: 'users-approval', label: 'Persetujuan User', icon: UserCheck },
     ],
   },
@@ -156,9 +170,25 @@ function prefetchNav(name: string) {
     void import('@/pages/MasterDataPage.vue')
   } else if (name === 'users-approval') {
     void import('@/pages/UserApprovalsPage.vue')
-  } else if (name === 'assets-dashboard' || name === 'assets' || name === 'assets-out' || name === 'assets-settings') {
+  } else if (name === 'assets-dashboard') {
     void import('@/pages/AssetDashboardPage.vue')
+    prefetchApi('/api/assets/summary')
+  } else if (name === 'assets' || name === 'assets-out') {
     void import('@/pages/AssetsPage.vue')
+    prefetchApi('/api/assets/summary')
+  } else if (name === 'assets-procurements') {
+    void import('@/pages/AssetProcurementsPage.vue')
+    prefetchApi('/api/assets/procurements')
+  } else if (name === 'assets-receipts') {
+    void import('@/pages/AssetReceiptsPage.vue')
+    prefetchApi('/api/assets/receipts')
+  } else if (name === 'assets-stocktakes') {
+    void import('@/pages/AssetStocktakesPage.vue')
+    prefetchApi('/api/assets/stocktakes')
+  } else if (name === 'assets-payments') {
+    void import('@/pages/AssetPaymentsPage.vue')
+    prefetchApi('/api/assets/payments')
+  } else if (name === 'assets-settings') {
     void import('@/pages/AssetSettingsPage.vue')
     prefetchApi('/api/assets/summary')
   }
@@ -283,7 +313,10 @@ onMounted(() => {
     if (activeModule.value === 'asset') {
       void import('@/pages/AssetDashboardPage.vue')
       void import('@/pages/AssetsPage.vue')
-      void import('@/pages/AssetSettingsPage.vue')
+      void import('@/pages/AssetProcurementsPage.vue')
+      void import('@/pages/AssetReceiptsPage.vue')
+      void import('@/pages/AssetStocktakesPage.vue')
+      void import('@/pages/AssetPaymentsPage.vue')
     } else {
       void import('@/pages/InventoryPage.vue')
       void import('@/pages/ProcurementsPage.vue')

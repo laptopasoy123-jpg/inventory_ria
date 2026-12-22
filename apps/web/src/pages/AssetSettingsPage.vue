@@ -3,6 +3,7 @@ import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   AlertTriangle,
+  Archive,
   Edit3,
   MapPin,
   Plus,
@@ -17,41 +18,17 @@ import BaseModal from '@/components/BaseModal.vue'
 import ModernSelect from '@/components/ModernSelect.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import { useToast } from '@/composables/useToast'
-import { api, invalidateApiCache } from '@/lib/api'
+import { api, formatDate, getApiCacheVersion, invalidateApiCache } from '@/lib/api'
+import {
+  assetArchiveReasonLabel,
+  type AssetCategory,
+  type AssetCodeArchive,
+  type AssetRecord,
+  type AssetRefOption,
+  type AssetSummaryPayload,
+} from '@/lib/asset-helpers'
 
-type SettingsTab = 'categories' | 'locations' | 'pics'
-
-interface AssetCategory {
-  id: string
-  prefix: string
-  name: string
-  active: boolean
-}
-
-interface AssetRefOption {
-  id: string
-  name: string
-  active: boolean
-}
-
-interface AssetRecord {
-  id: string
-  category_id: string
-  location: string
-  pic: string
-  status: string
-}
-
-interface AssetSummaryPayload {
-  categories: AssetCategory[]
-  locations: AssetRefOption[]
-  pics: AssetRefOption[]
-  assets: AssetRecord[]
-  nextCodes: Record<string, string>
-  stats: {
-    byCategory: Array<{ category_id: string; total: number; active: number; exited: number }>
-  }
-}
+type SettingsTab = 'categories' | 'locations' | 'pics' | 'archives'
 
 const route = useRoute()
 const toast = useToast()
@@ -63,11 +40,13 @@ const loadError = ref('')
 const search = ref('')
 const page = ref(1)
 const PAGE_SIZE = 10
+let lastCacheVer = -1
 
 const categories = ref<AssetCategory[]>([])
 const locations = ref<AssetRefOption[]>([])
 const pics = ref<AssetRefOption[]>([])
 const assets = ref<AssetRecord[]>([])
+const codeArchives = ref<AssetCodeArchive[]>([])
 const nextCodes = ref<Record<string, string>>({})
 const byCategory = ref<AssetSummaryPayload['stats']['byCategory']>([])
 
@@ -89,12 +68,13 @@ const tabs = [
   { key: 'categories' as SettingsTab, label: 'Kategori & Kode', icon: Tag },
   { key: 'locations' as SettingsTab, label: 'Lokasi Aset', icon: MapPin },
   { key: 'pics' as SettingsTab, label: 'Daftar PIC', icon: UserCheck },
+  { key: 'archives' as SettingsTab, label: 'Arsip Kode Terpakai', icon: Archive },
 ]
 
 watch(
   () => route.query.tab,
   (t) => {
-    if (t === 'locations' || t === 'pics' || t === 'categories') {
+    if (t === 'locations' || t === 'pics' || t === 'categories' || t === 'archives') {
       activeTab.value = t
     }
   },
@@ -106,6 +86,8 @@ watch([activeTab, search], () => {
 })
 
 async function load(force = false) {
+  const curVer = getApiCacheVersion()
+  if (!force && lastCacheVer === curVer && !loading.value) return
   if (force) invalidateApiCache('/api/assets')
   loading.value = true
   loadError.value = ''
@@ -115,8 +97,10 @@ async function load(force = false) {
     locations.value = res.data.locations || []
     pics.value = res.data.pics || []
     assets.value = res.data.assets || []
+    codeArchives.value = res.data.codeArchives || []
     nextCodes.value = res.data.nextCodes || {}
     byCategory.value = res.data.stats?.byCategory || []
+    lastCacheVer = getApiCacheVersion()
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : 'Gagal memuat pengaturan aset'
   } finally {
@@ -124,8 +108,8 @@ async function load(force = false) {
   }
 }
 
-onMounted(() => void load())
-onActivated(() => void load())
+onMounted(() => void load(true))
+onActivated(() => void load(false))
 
 const filteredCategories = computed(() => {
   const q = search.value.trim().toLowerCase()
@@ -144,9 +128,22 @@ const filteredPics = computed(() => {
   return pics.value.filter((p) => !q || p.name.toLowerCase().includes(q))
 })
 
+const filteredArchives = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  return codeArchives.value.filter(
+    (a) =>
+      !q ||
+      a.code.toLowerCase().includes(q) ||
+      a.asset_name.toLowerCase().includes(q) ||
+      (a.new_code || '').toLowerCase().includes(q) ||
+      (a.notes || '').toLowerCase().includes(q),
+  )
+})
+
 const activeCount = computed(() => {
   if (activeTab.value === 'locations') return filteredLocations.value.length
   if (activeTab.value === 'pics') return filteredPics.value.length
+  if (activeTab.value === 'archives') return filteredArchives.value.length
   return filteredCategories.value.length
 })
 
@@ -163,7 +160,12 @@ function countAssetsByPic(name: string) {
   return assets.value.filter((a) => a.pic === name).length
 }
 
+function countArchivesByCategory(catId: string) {
+  return codeArchives.value.filter((a) => a.category_id === catId).length
+}
+
 function openCreate() {
+  if (activeTab.value === 'archives') return
   editingId.value = null
   form.name = ''
   form.active = true
@@ -243,7 +245,7 @@ async function submit() {
 }
 
 async function removeRow(row: AssetCategory | AssetRefOption) {
-  const label = 'prefix' in row ? `${row.prefix} — ${row.name}` : row.name
+  const label = 'prefix' in row ? `${row.prefix} : ${row.name}` : row.name
   if (!window.confirm(`Hapus "${label}" secara permanen?`)) return
   try {
     const path =
@@ -265,26 +267,26 @@ async function removeRow(row: AssetCategory | AssetRefOption) {
   <div>
     <section class="page-intro">
       <div>
-        <h2>Pengaturan Aset</h2>
-        <p>Kelola pilihan dropdown untuk Kategori &amp; Kode Otomatis, Lokasi Aset, serta Daftar PIC.</p>
+        <h2>Pengaturan &amp; Arsip Kode Aset</h2>
+        <p>Kelola Kategori &amp; Kode Otomatis, Lokasi, PIC, serta pantau Arsip Kode Terpakai agar kode lama tidak pernah dipakai ulang.</p>
       </div>
       <div class="intro-actions">
-        <button type="button" class="secondary-button square" aria-label="Muat ulang" @click="load(true)">
-          <RefreshCw :size="16" :class="{ spinning: loading }" />
+        <button type="button" class="secondary-button square" aria-label="Muat ulang pengaturan aset" @click="load(true)">
+          <RefreshCw :size="16" :class="{ spinning: loading }" aria-hidden="true" />
         </button>
-        <button type="button" class="primary-button" @click="openCreate">
-          <Plus :size="16" /> Tambah {{ tabs.find((t) => t.key === activeTab)?.label }}
+        <button v-if="activeTab !== 'archives'" type="button" class="primary-button" @click="openCreate">
+          <Plus :size="16" aria-hidden="true" /> Tambah {{ tabs.find((t) => t.key === activeTab)?.label }}
         </button>
       </div>
     </section>
 
     <div v-if="loadError" class="inline-alert">
-      <AlertTriangle :size="16" /> {{ loadError }}
+      <AlertTriangle :size="16" aria-hidden="true" /> {{ loadError }}
       <button type="button" @click="load(true)">Coba lagi</button>
     </div>
 
-    <!-- 3 Summary Selector Cards -->
-    <section class="asset-settings-summary-grid">
+    <!-- 4 Summary Selector Cards -->
+    <section class="asset-settings-summary-grid cols-4">
       <button
         v-for="t in tabs"
         :key="t.key"
@@ -293,11 +295,19 @@ async function removeRow(row: AssetCategory | AssetRefOption) {
         :class="{ active: activeTab === t.key }"
         @click="activeTab = t.key"
       >
-        <span class="mini-icon teal"><component :is="t.icon" :size="18" /></span>
+        <span class="mini-icon teal"><component :is="t.icon" :size="18" aria-hidden="true" /></span>
         <div>
           <small>{{ t.label }}</small>
           <strong>
-            {{ t.key === 'categories' ? categories.length : t.key === 'locations' ? locations.length : pics.length }}
+            {{
+              t.key === 'categories'
+                ? categories.length
+                : t.key === 'locations'
+                  ? locations.length
+                  : t.key === 'pics'
+                    ? pics.length
+                    : codeArchives.length
+            }}
           </strong>
         </div>
       </button>
@@ -318,7 +328,7 @@ async function removeRow(row: AssetCategory | AssetRefOption) {
 
       <div class="table-toolbar filter-toolbar-rich">
         <label class="search-field">
-          <Search :size="16" />
+          <Search :size="16" aria-hidden="true" />
           <input
             v-model="search"
             :placeholder="
@@ -326,7 +336,9 @@ async function removeRow(row: AssetCategory | AssetRefOption) {
                 ? 'Cari huruf kode atau nama kategori...'
                 : activeTab === 'locations'
                   ? 'Cari nama lokasi aset...'
-                  : 'Cari nama PIC...'
+                  : activeTab === 'pics'
+                    ? 'Cari nama PIC...'
+                    : 'Cari kode arsip (E-001, A-004), nama barang, atau kode baru...'
             "
           />
         </label>
@@ -340,7 +352,7 @@ async function removeRow(row: AssetCategory | AssetRefOption) {
               <th>Huruf Kode</th>
               <th>Nama Kategori</th>
               <th>Kode Berikutnya</th>
-              <th>Jumlah Aset</th>
+              <th>Aset / Arsip</th>
               <th>Status</th>
               <th />
             </tr>
@@ -351,18 +363,19 @@ async function removeRow(row: AssetCategory | AssetRefOption) {
               <td><strong>{{ c.name }}</strong></td>
               <td><span class="asset-code-pill">{{ nextCodes[c.id] || `${c.prefix}-001` }}</span></td>
               <td>
-                <strong>{{ byCategory.find((b) => b.category_id === c.id)?.total ?? 0 }}</strong> aset
+                <strong>{{ byCategory.find((b) => b.category_id === c.id)?.total ?? 0 }}</strong> aktif/tercatat
+                <div class="table-sub">{{ countArchivesByCategory(c.id) }} kode arsip terkunci</div>
               </td>
               <td>
                 <span class="status-pill" :class="c.active ? 'safe' : 'out'">{{ c.active ? 'Aktif' : 'Nonaktif' }}</span>
               </td>
               <td>
                 <div class="row-actions">
-                  <button type="button" class="icon-button" title="Ubah kategori" @click="openEdit(c)">
-                    <Edit3 :size="15" />
+                  <button type="button" class="icon-button" title="Ubah kategori" aria-label="Ubah kategori" @click="openEdit(c)">
+                    <Edit3 :size="15" aria-hidden="true" />
                   </button>
-                  <button type="button" class="icon-button danger" title="Hapus kategori" @click="removeRow(c)">
-                    <Trash2 :size="15" />
+                  <button type="button" class="icon-button danger" title="Hapus kategori" aria-label="Hapus kategori" @click="removeRow(c)">
+                    <Trash2 :size="15" aria-hidden="true" />
                   </button>
                 </div>
               </td>
@@ -394,11 +407,11 @@ async function removeRow(row: AssetCategory | AssetRefOption) {
               </td>
               <td>
                 <div class="row-actions">
-                  <button type="button" class="icon-button" title="Ubah lokasi" @click="openEdit(l)">
-                    <Edit3 :size="15" />
+                  <button type="button" class="icon-button" title="Ubah lokasi" aria-label="Ubah lokasi" @click="openEdit(l)">
+                    <Edit3 :size="15" aria-hidden="true" />
                   </button>
-                  <button type="button" class="icon-button danger" title="Hapus lokasi" @click="removeRow(l)">
-                    <Trash2 :size="15" />
+                  <button type="button" class="icon-button danger" title="Hapus lokasi" aria-label="Hapus lokasi" @click="removeRow(l)">
+                    <Trash2 :size="15" aria-hidden="true" />
                   </button>
                 </div>
               </td>
@@ -411,7 +424,7 @@ async function removeRow(row: AssetCategory | AssetRefOption) {
       </div>
 
       <!-- Tab 3: Daftar PIC -->
-      <div v-else class="table-wrap">
+      <div v-else-if="activeTab === 'pics'" class="table-wrap">
         <table>
           <thead>
             <tr>
@@ -430,17 +443,68 @@ async function removeRow(row: AssetCategory | AssetRefOption) {
               </td>
               <td>
                 <div class="row-actions">
-                  <button type="button" class="icon-button" title="Ubah PIC" @click="openEdit(p)">
-                    <Edit3 :size="15" />
+                  <button type="button" class="icon-button" title="Ubah PIC" aria-label="Ubah PIC" @click="openEdit(p)">
+                    <Edit3 :size="15" aria-hidden="true" />
                   </button>
-                  <button type="button" class="icon-button danger" title="Hapus PIC" @click="removeRow(p)">
-                    <Trash2 :size="15" />
+                  <button type="button" class="icon-button danger" title="Hapus PIC" aria-label="Hapus PIC" @click="removeRow(p)">
+                    <Trash2 :size="15" aria-hidden="true" />
                   </button>
                 </div>
               </td>
             </tr>
             <tr v-if="!filteredPics.length">
               <td colspan="4"><div class="empty-state compact">Belum ada daftar PIC aset.</div></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Tab 4: Arsip Kode Terpakai -->
+      <div v-else class="table-wrap">
+        <div class="archive-rule-banner">
+          <Archive :size="16" aria-hidden="true" />
+          <span>
+            Setiap kode aset yang pernah dipakai lalu pindah kategori, berubah prefix, atau dihapus akan dikunci permanen di sini agar
+            <strong>tidak pernah terpakai ulang</strong> dan tetap memiliki riwayat audit.
+          </span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Kode Arsip (Terkunci)</th>
+              <th>Nama Aset</th>
+              <th>Alasan Arsip</th>
+              <th>Kode Baru / Tujuan</th>
+              <th>Waktu Arsip &amp; Keterangan</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="arch in paginate(filteredArchives)" :key="arch.id">
+              <td>
+                <span class="asset-code-pill archived">{{ arch.code }}</span>
+              </td>
+              <td>
+                <strong>{{ arch.asset_name }}</strong>
+                <div class="table-sub">Kategori asal: {{ arch.prefix }} · {{ arch.category_name || '-' }}</div>
+              </td>
+              <td>
+                <span class="tag-pill">{{ assetArchiveReasonLabel(arch.reason) }}</span>
+              </td>
+              <td>
+                <span v-if="arch.current_code || arch.new_code" class="asset-code-pill">{{ arch.current_code || arch.new_code }}</span>
+                <span v-else class="table-sub">Dihapus permanen</span>
+              </td>
+              <td>
+                <div>{{ formatDate(arch.archived_at) }}</div>
+                <div class="table-sub">{{ arch.notes || '-' }}</div>
+              </td>
+            </tr>
+            <tr v-if="!filteredArchives.length">
+              <td colspan="5">
+                <div class="empty-state compact">
+                  Belum ada kode yang masuk arsip. Kode otomatis masuk arsip saat aset dipindah kategori atau dihapus.
+                </div>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -460,7 +524,7 @@ async function removeRow(row: AssetCategory | AssetRefOption) {
         <template v-if="activeTab === 'categories'">
           <div class="form-grid-2">
             <label class="field">
-              <span>Huruf Awalan Kode (A–Z) *</span>
+              <span>Huruf Awalan Kode (A-Z) *</span>
               <input
                 v-model="form.prefix"
                 required
@@ -508,7 +572,7 @@ async function removeRow(row: AssetCategory | AssetRefOption) {
           class="primary-button"
           :disabled="saving || !form.name.trim() || (activeTab === 'categories' && !form.prefix.trim())"
         >
-          <Save :size="15" /> {{ saving ? 'Menyimpan...' : 'Simpan' }}
+          <Save :size="15" aria-hidden="true" /> {{ saving ? 'Menyimpan...' : 'Simpan' }}
         </button>
       </template>
     </BaseModal>

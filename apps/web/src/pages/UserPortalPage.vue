@@ -35,7 +35,7 @@ interface AssetRecord {
   entry_date: string
   photo_key?: string | null
   notes: string | null
-  status: 'active' | 'sold' | 'disposed' | 'other_out'
+  status: 'active' | 'missing' | 'sold' | 'disposed' | 'other_out'
   exit_date: string | null
   exit_type: 'sold' | 'disposed' | 'other_out' | null
   asset_categories?: { id: string; prefix: string; name: string } | null

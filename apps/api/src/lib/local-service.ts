@@ -1,10 +1,16 @@
 import type {
+  AssetAuditResult,
   AssetCategoryInput,
+  AssetCodeArchiveReason,
   AssetExitInput,
   AssetInput,
   AssetLocationInput,
+  AssetPaymentInput,
   AssetPicInput,
+  AssetProcurementInput,
+  AssetReceiptInput,
   AssetStatus,
+  AssetStocktakeCreateInput,
   CategoryInput,
   ConditionTransferInput,
   DepartmentInput,
@@ -28,7 +34,10 @@ import type { InventoryRow, InventoryService } from './service-types'
 const STATE_KEY = '__local_inventory_db_clean_v1.json'
 
 interface LocalState {
-  seq: { opening: number; procurement: number; po?: number; purchase: number; issuance: number; return: number; stocktake: number; movement: number }
+  seq: {
+    opening: number; procurement: number; po?: number; purchase: number; issuance: number; return: number; stocktake: number; movement: number;
+    assetProcurement?: number; assetPo?: number; assetReceipt?: number; assetPayment?: number; assetStocktake?: number
+  }
   idempotency: Record<string, string>
   categories: Array<{ id: string; code: string; name: string; created_at: string }>
   departments: Array<{ id: string; code: string; name: string; active: boolean; created_at: string }>
@@ -81,8 +90,52 @@ interface LocalState {
   assets: Array<{
     id: string; category_id: string; code: string; sequence_no: number; name: string; brand_type: string | null;
     pic: string; location: string; entry_date: string; purchase_value?: number; photo_key?: string | null; notes: string | null; status: AssetStatus;
+    procurement_id?: string | null; receipt_id?: string | null; supplier_name?: string | null; acquisition_source?: 'procurement' | 'direct';
+    audit_status?: AssetAuditResult | null; last_audited_at?: string | null;
     exit_date: string | null; exit_type: 'sold' | 'disposed' | 'other_out' | null; exit_destination: string | null;
     exit_value: number; exit_notes: string | null; created_at: string; updated_at: string
+  }>
+  asset_code_archives: Array<{
+    id: string; asset_id: string | null; category_id: string; prefix: string; sequence_no: number; code: string;
+    asset_name: string; reason: AssetCodeArchiveReason; new_code: string | null; notes: string | null; archived_at: string
+  }>
+  asset_procurements: Array<{
+    id: string; procurement_no: string; po_number: string | null; pr_number: string | null;
+    procurement_date: string; expected_date: string | null; supplier_id: string | null; supplier_name: string;
+    vendor_type: 'supplier' | 'online_shop'; department_name: string | null; reason: string;
+    funding_source: 'company' | 'advanced'; payment_method: 'cash' | 'transfer';
+    funder_id: string | null; funder_name: string | null; total_amount: number; paid_amount: number;
+    payment_status: 'unpaid' | 'partial' | 'paid'; status: 'draft' | 'ordered' | 'partial' | 'completed' | 'cancelled';
+    notes: string | null; created_at: string; updated_at: string;
+    items: Array<{
+      id: string; procurement_id: string; category_id: string; name: string; brand_type: string | null;
+      ordered_quantity: number; received_quantity: number; unit_price: number; pic: string | null; location: string | null; notes: string | null
+    }>
+  }>
+  asset_receipts: Array<{
+    id: string; receipt_no: string; procurement_id: string | null; received_date: string;
+    supplier_id: string | null; supplier_name: string | null; delivery_note_number: string | null; invoice_number: string | null;
+    receiver_name: string; reason: string | null; funding_source: 'company' | 'advanced'; payment_method: 'cash' | 'transfer';
+    funder_id: string | null; funder_name: string | null; total_value: number; initial_paid_amount: number;
+    proof_key: string | null; notes: string | null; created_at: string;
+    asset_ids: string[]
+  }>
+  asset_payments: Array<{
+    id: string; payment_no: string; asset_id: string; procurement_id: string | null; paid_at: string;
+    amount: number; payment_type: 'dp' | 'installment' | 'full' | 'reimbursement'; payment_method: 'cash' | 'transfer';
+    funding_source: 'company' | 'advanced'; funder_name: string | null; reference_no: string | null;
+    proof_key: string | null; notes: string | null; created_at: string
+  }>
+  asset_stocktakes: Array<{
+    id: string; stocktake_no: string; reference_at: string; officer_name: string;
+    scope_location: string | null; scope_category_id: string | null;
+    status: 'draft' | 'pending_review' | 'completed'; notes: string | null;
+    finalized_at: string | null; created_at: string;
+    items: Array<{
+      id: string; asset_id: string; asset_code: string; asset_name: string;
+      expected_location: string; expected_pic: string;
+      check_result: AssetAuditResult; actual_location: string | null; notes: string | null
+    }>
   }>
 }
 
@@ -144,6 +197,11 @@ function createInitialState(): LocalState {
     asset_locations: createDefaultAssetLocations(),
     asset_pics: createDefaultAssetPics(),
     assets: [],
+    asset_code_archives: [],
+    asset_procurements: [],
+    asset_receipts: [],
+    asset_payments: [],
+    asset_stocktakes: [],
   }
 }
 
@@ -166,6 +224,16 @@ export class LocalInventoryService implements InventoryService {
         s.asset_pics = createDefaultAssetPics()
       }
       if (!Array.isArray(s.assets)) s.assets = []
+      if (!Array.isArray(s.asset_code_archives)) s.asset_code_archives = []
+      if (!Array.isArray(s.asset_procurements)) s.asset_procurements = []
+      if (!Array.isArray(s.asset_receipts)) s.asset_receipts = []
+      if (!Array.isArray(s.asset_payments)) s.asset_payments = []
+      if (!Array.isArray(s.asset_stocktakes)) s.asset_stocktakes = []
+      if (!s.seq.assetProcurement) s.seq.assetProcurement = s.asset_procurements.length
+      if (!s.seq.assetPo) s.seq.assetPo = s.asset_procurements.length
+      if (!s.seq.assetReceipt) s.seq.assetReceipt = s.asset_receipts.length
+      if (!s.seq.assetPayment) s.seq.assetPayment = s.asset_payments.length
+      if (!s.seq.assetStocktake) s.seq.assetStocktake = s.asset_stocktakes.length
       s.suppliers = s.suppliers.map((sup) => ({ ...sup, vendor_type: sup.vendor_type ?? 'supplier' }))
       return s
     }
@@ -2059,22 +2127,124 @@ export class LocalInventoryService implements InventoryService {
     return `${prefix.toUpperCase()}-${String(seq).padStart(3, '0')}`
   }
 
-  private nextAssetSeqForCategory(state: LocalState, categoryId: string): number {
+  private parseCodeSeq(code: string | null | undefined): number {
+    const m = String(code || '').match(/(\d+)$/)
+    return m ? Number(m[1]) : 0
+  }
+
+  private parseCodePrefix(code: string | null | undefined): string {
+    const m = String(code || '').match(/^([A-Za-z]+)-/)
+    return m ? m[1]!.toUpperCase() : ''
+  }
+
+  /**
+   * Allocates the next strictly unused sequence & code for a category/prefix.
+   * Checks BOTH live assets AND archived codes (asset_code_archives) so a retired
+   * or moved code (e.g., E-001 or A-004) can NEVER be reused.
+   */
+  private allocateNextAssetCode(state: LocalState, categoryId: string, prefix: string): { seq: number; code: string } {
+    const cleanPrefix = prefix.trim().toUpperCase()
+    const usedCodes = new Set<string>()
     let maxSeq = 0
+
     for (const a of state.assets) {
-      if (a.category_id === categoryId) {
-        maxSeq = Math.max(maxSeq, Number(a.sequence_no || 0))
-        const m = String(a.code || '').match(/(\d+)$/)
-        if (m) maxSeq = Math.max(maxSeq, Number(m[1]))
+      const upperCode = String(a.code || '').toUpperCase()
+      if (upperCode) usedCodes.add(upperCode)
+      if (a.category_id === categoryId || this.parseCodePrefix(upperCode) === cleanPrefix) {
+        maxSeq = Math.max(maxSeq, Number(a.sequence_no || 0), this.parseCodeSeq(upperCode))
       }
     }
-    return maxSeq + 1
+
+    for (const arch of state.asset_code_archives) {
+      const upperCode = String(arch.code || '').toUpperCase()
+      if (upperCode) usedCodes.add(upperCode)
+      if (arch.category_id === categoryId || arch.prefix.toUpperCase() === cleanPrefix || this.parseCodePrefix(upperCode) === cleanPrefix) {
+        maxSeq = Math.max(maxSeq, Number(arch.sequence_no || 0), this.parseCodeSeq(upperCode))
+      }
+    }
+
+    let seq = maxSeq + 1
+    let code = this.formatAssetCode(cleanPrefix, seq)
+    while (usedCodes.has(code)) {
+      seq += 1
+      code = this.formatAssetCode(cleanPrefix, seq)
+    }
+    return { seq, code }
+  }
+
+  private archiveAssetCode(
+    state: LocalState,
+    asset: LocalState['assets'][number],
+    reason: AssetCodeArchiveReason,
+    newCode: string | null,
+    notes?: string | null,
+  ) {
+    const upperCode = String(asset.code || '').toUpperCase()
+    if (!upperCode) return
+    if (state.asset_code_archives.some((x) => x.code.toUpperCase() === upperCode)) return
+    const oldCat = state.asset_categories.find((c) => c.id === asset.category_id)
+    const prefix = oldCat?.prefix || this.parseCodePrefix(upperCode) || 'A'
+    const seq = Math.max(1, Number(asset.sequence_no || 0), this.parseCodeSeq(upperCode))
+    state.asset_code_archives.push({
+      id: crypto.randomUUID(),
+      asset_id: reason === 'deleted' ? null : asset.id,
+      category_id: asset.category_id,
+      prefix: prefix.toUpperCase(),
+      sequence_no: seq,
+      code: upperCode,
+      asset_name: asset.name,
+      reason,
+      new_code: newCode,
+      notes: notes || null,
+      archived_at: new Date().toISOString(),
+    })
+  }
+
+  private syncAssetProcurementFinancials(state: LocalState, procurementId: string | null | undefined) {
+    if (!procurementId) return
+    const proc = state.asset_procurements.find((p) => p.id === procurementId)
+    if (!proc) return
+    const procAssetIds = new Set(state.assets.filter((a) => a.procurement_id === procurementId).map((a) => a.id))
+    const paid = state.asset_payments
+      .filter((pay) => pay.procurement_id === procurementId || procAssetIds.has(pay.asset_id))
+      .reduce((s, pay) => s + Number(pay.amount || 0), 0)
+    proc.paid_amount = paid
+    proc.payment_status = proc.total_amount > 0 && paid >= proc.total_amount ? 'paid' : paid > 0 ? 'partial' : 'unpaid'
+    proc.updated_at = new Date().toISOString()
   }
 
   private enrichAsset(state: LocalState, a: LocalState['assets'][number]): Record<string, unknown> {
     const cat = state.asset_categories.find((c) => c.id === a.category_id)
+    const unitPayments = state.asset_payments
+      .filter((p) => p.asset_id === a.id)
+      .sort((x, y) => y.paid_at.localeCompare(x.paid_at) || y.created_at.localeCompare(x.created_at))
+    const paidAmount = unitPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+    const purchaseVal = Number(a.purchase_value || 0)
+    const remainingAmount = Math.max(0, purchaseVal - paidAmount)
+    const paymentStatus =
+      purchaseVal <= 0
+        ? paidAmount > 0 ? 'paid' : 'no_cost'
+        : paidAmount >= purchaseVal
+          ? 'paid'
+          : paidAmount > 0
+            ? 'partial'
+            : 'unpaid'
+    const codeHistory = state.asset_code_archives
+      .filter((arch) => arch.asset_id === a.id)
+      .sort((x, y) => y.archived_at.localeCompare(x.archived_at))
+    const proc = a.procurement_id ? state.asset_procurements.find((p) => p.id === a.procurement_id) : null
+    const receipt = a.receipt_id ? state.asset_receipts.find((r) => r.id === a.receipt_id) : null
     return {
       ...a,
+      acquisition_source: a.acquisition_source || (a.procurement_id ? 'procurement' : 'direct'),
+      paid_amount: paidAmount,
+      remaining_amount: remainingAmount,
+      payment_status: paymentStatus,
+      payment_count: unitPayments.length,
+      code_history: codeHistory,
+      procurement_no: proc?.procurement_no ?? null,
+      po_number: proc?.po_number ?? null,
+      receipt_no: receipt?.receipt_no ?? null,
       asset_categories: cat ? { id: cat.id, prefix: cat.prefix, name: cat.name } : null,
     }
   }
@@ -2087,37 +2257,55 @@ export class LocalInventoryService implements InventoryService {
     const assets = [...state.assets]
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
       .map((a) => this.enrichAsset(state, a))
+    const codeArchives = [...state.asset_code_archives]
+      .sort((a, b) => b.archived_at.localeCompare(a.archived_at))
+      .map((arch) => {
+        const cat = state.asset_categories.find((c) => c.id === arch.category_id)
+        const linked = arch.asset_id ? state.assets.find((a) => a.id === arch.asset_id) : null
+        return {
+          ...arch,
+          category_name: cat?.name ?? arch.prefix,
+          current_code: linked?.code ?? arch.new_code ?? null,
+        }
+      })
 
     const nextCodes: Record<string, string> = {}
-    const byCategory: Array<{ category_id: string; prefix: string; name: string; total: number; active: number; exited: number; totalValue: number; activeValue: number }> = []
+    const byCategory: Array<{
+      category_id: string; prefix: string; name: string; total: number; active: number; missing: number; exited: number; totalValue: number; activeValue: number
+    }> = []
 
     for (const cat of categories) {
-      const nextSeq = this.nextAssetSeqForCategory(state, cat.id)
-      nextCodes[cat.id] = this.formatAssetCode(cat.prefix, nextSeq)
+      const next = this.allocateNextAssetCode(state, cat.id, cat.prefix)
+      nextCodes[cat.id] = next.code
       const catAssets = state.assets.filter((a) => a.category_id === cat.id)
       const activeAssets = catAssets.filter((a) => a.status === 'active')
+      const missingAssets = catAssets.filter((a) => a.status === 'missing')
+      const exitedAssets = catAssets.filter((a) => a.status === 'sold' || a.status === 'disposed' || a.status === 'other_out')
       byCategory.push({
         category_id: cat.id,
         prefix: cat.prefix,
         name: cat.name,
         total: catAssets.length,
         active: activeAssets.length,
-        exited: catAssets.length - activeAssets.length,
+        missing: missingAssets.length,
+        exited: exitedAssets.length,
         totalValue: catAssets.reduce((s, a) => s + Number(a.purchase_value || 0), 0),
         activeValue: activeAssets.reduce((s, a) => s + Number(a.purchase_value || 0), 0),
       })
     }
 
-    const locMap = new Map<string, { location: string; total: number; active: number; exited: number; totalValue: number; activeValue: number }>()
+    const locMap = new Map<string, { location: string; total: number; active: number; missing: number; exited: number; totalValue: number; activeValue: number }>()
     for (const a of state.assets) {
       const loc = (a.location || 'Tanpa Lokasi').trim() || 'Tanpa Lokasi'
-      const cur = locMap.get(loc) || { location: loc, total: 0, active: 0, exited: 0, totalValue: 0, activeValue: 0 }
+      const cur = locMap.get(loc) || { location: loc, total: 0, active: 0, missing: 0, exited: 0, totalValue: 0, activeValue: 0 }
       const val = Number(a.purchase_value || 0)
       cur.total += 1
       cur.totalValue += val
       if (a.status === 'active') {
         cur.active += 1
         cur.activeValue += val
+      } else if (a.status === 'missing') {
+        cur.missing += 1
       } else {
         cur.exited += 1
       }
@@ -2126,6 +2314,7 @@ export class LocalInventoryService implements InventoryService {
     const byLocation = Array.from(locMap.values()).sort((a, b) => b.total - a.total)
 
     const active = state.assets.filter((a) => a.status === 'active').length
+    const missing = state.assets.filter((a) => a.status === 'missing').length
     const sold = state.assets.filter((a) => a.status === 'sold').length
     const disposed = state.assets.filter((a) => a.status === 'disposed').length
     const other_out = state.assets.filter((a) => a.status === 'other_out').length
@@ -2133,21 +2322,28 @@ export class LocalInventoryService implements InventoryService {
     const activeAssetValue = state.assets
       .filter((a) => a.status === 'active')
       .reduce((sum, a) => sum + Number(a.purchase_value || 0), 0)
-    const exitedAssetValue = totalAssetValue - activeAssetValue
+    const exitedAssetValue = state.assets
+      .filter((a) => a.status === 'sold' || a.status === 'disposed' || a.status === 'other_out')
+      .reduce((sum, a) => sum + Number(a.purchase_value || 0), 0)
     const totalSoldValue = state.assets
       .filter((a) => a.status === 'sold')
       .reduce((sum, a) => sum + Number(a.exit_value || 0), 0)
+    const totalPaidValue = state.asset_payments.reduce((sum, p) => sum + Number(p.amount || 0), 0)
+    const totalUnpaidValue = assets.reduce((sum, a) => sum + Number(a.remaining_amount || 0), 0)
+    const activeProcurements = state.asset_procurements.filter((p) => p.status === 'ordered' || p.status === 'partial').length
 
     return {
       categories,
       locations,
       pics,
       assets,
+      codeArchives,
       nextCodes,
       stats: {
         total: state.assets.length,
         active,
-        exited: state.assets.length - active,
+        missing,
+        exited: sold + disposed + other_out,
         sold,
         disposed,
         other_out,
@@ -2155,10 +2351,21 @@ export class LocalInventoryService implements InventoryService {
         activeAssetValue,
         exitedAssetValue,
         totalSoldValue,
+        totalPaidValue,
+        totalUnpaidValue,
+        activeProcurements,
+        totalReceipts: state.asset_receipts.length,
+        totalStocktakes: state.asset_stocktakes.length,
+        archivedCodesCount: state.asset_code_archives.length,
         byCategory,
         byLocation,
       },
     }
+  }
+
+  async listAssetCodeArchives() {
+    const summary = await this.getAssetSummary()
+    return summary.codeArchives
   }
 
   async saveAssetCategory(id: string | null, input: AssetCategoryInput) {
@@ -2183,11 +2390,15 @@ export class LocalInventoryService implements InventoryService {
       cat.active = input.active ?? true
       cat.updated_at = now
       if (oldPrefix !== prefix) {
-        for (const a of state.assets) {
-          if (a.category_id === id) {
-            a.code = this.formatAssetCode(prefix, a.sequence_no)
-            a.updated_at = now
-          }
+        const catAssets = state.assets
+          .filter((a) => a.category_id === id)
+          .sort((a, b) => a.sequence_no - b.sequence_no)
+        for (const a of catAssets) {
+          const next = this.allocateNextAssetCode(state, id, prefix)
+          this.archiveAssetCode(state, a, 'prefix_changed', next.code, `Prefix kategori diubah dari ${oldPrefix} ke ${prefix}`)
+          a.sequence_no = next.seq
+          a.code = next.code
+          a.updated_at = now
         }
       }
       await this.save(state)
@@ -2211,6 +2422,9 @@ export class LocalInventoryService implements InventoryService {
     const state = await this.load()
     if (state.assets.some((a) => a.category_id === id)) {
       throw new Error('Kategori tidak dapat dihapus karena sudah dipakai oleh data aset.')
+    }
+    if (state.asset_code_archives.some((a) => a.category_id === id)) {
+      throw new Error('Kategori memiliki arsip kode terpakai sehingga tidak dapat dihapus (nonaktifkan saja).')
     }
     state.asset_categories = state.asset_categories.filter((c) => c.id !== id)
     await this.save(state)
@@ -2301,11 +2515,21 @@ export class LocalInventoryService implements InventoryService {
     if (id) {
       const existing = state.assets.find((a) => a.id === id)
       if (!existing) throw new Error('Data aset tidak ditemukan.')
+      let archivedOldCode: string | null = null
       if (existing.category_id !== input.categoryId) {
-        const nextSeq = this.nextAssetSeqForCategory(state, input.categoryId)
+        const oldCat = state.asset_categories.find((c) => c.id === existing.category_id)
+        const next = this.allocateNextAssetCode(state, input.categoryId, cat.prefix)
+        archivedOldCode = existing.code
+        this.archiveAssetCode(
+          state,
+          existing,
+          'category_changed',
+          next.code,
+          `Pindah kategori dari ${oldCat ? `${oldCat.prefix} (${oldCat.name})` : existing.category_id} ke ${cat.prefix} (${cat.name})`,
+        )
         existing.category_id = input.categoryId
-        existing.sequence_no = nextSeq
-        existing.code = this.formatAssetCode(cat.prefix, nextSeq)
+        existing.sequence_no = next.seq
+        existing.code = next.code
       }
       existing.name = input.name.trim()
       existing.brand_type = input.brandType?.trim() || null
@@ -2313,25 +2537,34 @@ export class LocalInventoryService implements InventoryService {
       existing.location = input.location.trim()
       existing.entry_date = entryDate
       existing.purchase_value = Number(input.purchaseValue || 0)
+      if (input.supplierName !== undefined) existing.supplier_name = input.supplierName?.trim() || null
       existing.photo_key = input.photoKey?.trim() || null
       existing.notes = input.notes?.trim() || null
       existing.updated_at = now
       await this.save(state)
-      return this.enrichAsset(state, existing)
+      const enriched = this.enrichAsset(state, existing)
+      if (archivedOldCode) enriched._archived_old_code = archivedOldCode
+      return enriched
     }
 
-    const nextSeq = this.nextAssetSeqForCategory(state, input.categoryId)
+    const next = this.allocateNextAssetCode(state, input.categoryId, cat.prefix)
     const row: LocalState['assets'][number] = {
       id: crypto.randomUUID(),
       category_id: input.categoryId,
-      code: this.formatAssetCode(cat.prefix, nextSeq),
-      sequence_no: nextSeq,
+      code: next.code,
+      sequence_no: next.seq,
       name: input.name.trim(),
       brand_type: input.brandType?.trim() || null,
       pic: input.pic.trim(),
       location: input.location.trim(),
       entry_date: entryDate,
       purchase_value: Number(input.purchaseValue || 0),
+      supplier_name: input.supplierName?.trim() || null,
+      acquisition_source: 'direct',
+      procurement_id: null,
+      receipt_id: null,
+      audit_status: null,
+      last_audited_at: null,
       photo_key: input.photoKey?.trim() || null,
       notes: input.notes?.trim() || null,
       status: 'active',
@@ -2350,7 +2583,13 @@ export class LocalInventoryService implements InventoryService {
 
   async deleteAsset(id: string) {
     const state = await this.load()
+    const target = state.assets.find((a) => a.id === id)
+    if (!target) return
+    const procId = target.procurement_id
+    this.archiveAssetCode(state, target, 'deleted', null, 'Unit aset dihapus dari daftar aktif')
     state.assets = state.assets.filter((a) => a.id !== id)
+    state.asset_payments = state.asset_payments.filter((p) => p.asset_id !== id)
+    this.syncAssetProcurementFinancials(state, procId)
     await this.save(state)
   }
 
@@ -2379,8 +2618,644 @@ export class LocalInventoryService implements InventoryService {
     row.exit_destination = null
     row.exit_value = 0
     row.exit_notes = null
+    if (row.audit_status === 'missing') row.audit_status = 'found'
     row.updated_at = new Date().toISOString()
     await this.save(state)
     return this.enrichAsset(state, row)
+  }
+
+  // ---- Asset Procurements (Pengadaan Aset) ----
+  private enrichAssetProcurement(state: LocalState, p: LocalState['asset_procurements'][number]): Record<string, unknown> {
+    const items = p.items.map((it) => {
+      const cat = state.asset_categories.find((c) => c.id === it.category_id)
+      return {
+        ...it,
+        asset_categories: cat ? { id: cat.id, prefix: cat.prefix, name: cat.name } : null,
+      }
+    })
+    const totalOrdered = items.reduce((s, it) => s + Number(it.ordered_quantity || 0), 0)
+    const totalReceived = items.reduce((s, it) => s + Number(it.received_quantity || 0), 0)
+    const progressPercent = totalOrdered > 0 ? Math.min(100, Math.round((totalReceived / totalOrdered) * 100)) : 0
+    const receipts = state.asset_receipts
+      .filter((r) => r.procurement_id === p.id)
+      .sort((a, b) => b.received_date.localeCompare(a.received_date))
+    const linkedAssets = state.assets
+      .filter((a) => a.procurement_id === p.id)
+      .map((a) => ({ id: a.id, code: a.code, name: a.name, status: a.status, purchase_value: a.purchase_value || 0 }))
+    return {
+      ...p,
+      items,
+      total_ordered: totalOrdered,
+      total_received: totalReceived,
+      progress_percent: progressPercent,
+      remaining_amount: Math.max(0, Number(p.total_amount || 0) - Number(p.paid_amount || 0)),
+      receipts,
+      linked_assets: linkedAssets,
+    }
+  }
+
+  async listAssetProcurements(params?: { status?: string; search?: string }) {
+    const state = await this.load()
+    const q = (params?.search || '').trim().toLowerCase()
+    return [...state.asset_procurements]
+      .sort((a, b) => b.procurement_date.localeCompare(a.procurement_date) || b.created_at.localeCompare(a.created_at))
+      .filter((p) => {
+        if (params?.status && params.status !== 'all' && p.status !== params.status) return false
+        if (!q) return true
+        return (
+          p.procurement_no.toLowerCase().includes(q) ||
+          (p.po_number || '').toLowerCase().includes(q) ||
+          p.supplier_name.toLowerCase().includes(q) ||
+          p.reason.toLowerCase().includes(q) ||
+          p.items.some((it) => it.name.toLowerCase().includes(q))
+        )
+      })
+      .map((p) => this.enrichAssetProcurement(state, p))
+  }
+
+  async createAssetProcurement(input: AssetProcurementInput) {
+    const state = await this.load()
+    const now = new Date().toISOString()
+    state.seq.assetProcurement = (state.seq.assetProcurement || 0) + 1
+    state.seq.assetPo = (state.seq.assetPo || 0) + 1
+    const procId = crypto.randomUUID()
+    const procurementNo = this.nextDocNo('PR-AST', state.seq.assetProcurement)
+    const poNumber = input.poNumber?.trim() || this.nextDocNo('PO-AST', state.seq.assetPo)
+
+    const items = input.items.map((it) => {
+      if (!state.asset_categories.some((c) => c.id === it.categoryId)) {
+        throw new Error('Kategori aset pada item pengadaan tidak ditemukan.')
+      }
+      return {
+        id: crypto.randomUUID(),
+        procurement_id: procId,
+        category_id: it.categoryId,
+        name: it.name.trim(),
+        brand_type: it.brandType?.trim() || null,
+        ordered_quantity: Number(it.orderedQuantity),
+        received_quantity: 0,
+        unit_price: Number(it.unitPrice || 0),
+        pic: it.pic?.trim() || null,
+        location: it.location?.trim() || null,
+        notes: it.notes?.trim() || null,
+      }
+    })
+
+    const totalAmount = items.reduce((s, it) => s + it.ordered_quantity * it.unit_price, 0)
+    const funder = input.funderId ? state.funders.find((f) => f.id === input.funderId) : null
+    const row: LocalState['asset_procurements'][number] = {
+      id: procId,
+      procurement_no: procurementNo,
+      po_number: poNumber,
+      pr_number: input.prNumber?.trim() || null,
+      procurement_date: new Date(input.procurementDate).toISOString().slice(0, 10),
+      expected_date: input.expectedDate ? new Date(input.expectedDate).toISOString().slice(0, 10) : null,
+      supplier_id: input.supplierId || null,
+      supplier_name: input.supplierName.trim(),
+      vendor_type: input.vendorType || 'supplier',
+      department_name: input.departmentName?.trim() || null,
+      reason: input.reason.trim(),
+      funding_source: input.fundingSource || 'company',
+      payment_method: input.paymentMethod || 'transfer',
+      funder_id: input.fundingSource === 'advanced' ? (input.funderId || null) : null,
+      funder_name: input.fundingSource === 'advanced' ? (input.funderName?.trim() || funder?.name || null) : null,
+      total_amount: totalAmount,
+      paid_amount: 0,
+      payment_status: 'unpaid',
+      status: 'ordered',
+      notes: input.notes?.trim() || null,
+      created_at: now,
+      updated_at: now,
+      items,
+    }
+    state.asset_procurements.push(row)
+    await this.save(state)
+    return this.enrichAssetProcurement(state, row)
+  }
+
+  async updateAssetProcurement(id: string, input: AssetProcurementInput) {
+    const state = await this.load()
+    const proc = state.asset_procurements.find((p) => p.id === id)
+    if (!proc) throw new Error('Pengadaan aset tidak ditemukan.')
+    const oldItemMap = new Map(proc.items.map((it) => [it.id, it]))
+
+    const items = input.items.map((it) => {
+      const existing = it.id ? oldItemMap.get(it.id) : undefined
+      const receivedQty = existing ? existing.received_quantity : 0
+      if (Number(it.orderedQuantity) < receivedQty) {
+        throw new Error(`Jumlah pesanan "${it.name}" tidak boleh kurang dari yang sudah diterima (${receivedQty} unit).`)
+      }
+      return {
+        id: existing?.id || crypto.randomUUID(),
+        procurement_id: proc.id,
+        category_id: it.categoryId,
+        name: it.name.trim(),
+        brand_type: it.brandType?.trim() || null,
+        ordered_quantity: Number(it.orderedQuantity),
+        received_quantity: receivedQty,
+        unit_price: Number(it.unitPrice || 0),
+        pic: it.pic?.trim() || null,
+        location: it.location?.trim() || null,
+        notes: it.notes?.trim() || null,
+      }
+    })
+
+    const funder = input.funderId ? state.funders.find((f) => f.id === input.funderId) : null
+    proc.procurement_date = new Date(input.procurementDate).toISOString().slice(0, 10)
+    proc.expected_date = input.expectedDate ? new Date(input.expectedDate).toISOString().slice(0, 10) : null
+    proc.pr_number = input.prNumber?.trim() || null
+    proc.po_number = input.poNumber?.trim() || proc.po_number
+    proc.supplier_id = input.supplierId || null
+    proc.supplier_name = input.supplierName.trim()
+    proc.vendor_type = input.vendorType || 'supplier'
+    proc.department_name = input.departmentName?.trim() || null
+    proc.reason = input.reason.trim()
+    proc.funding_source = input.fundingSource || 'company'
+    proc.payment_method = input.paymentMethod || 'transfer'
+    proc.funder_id = input.fundingSource === 'advanced' ? (input.funderId || null) : null
+    proc.funder_name = input.fundingSource === 'advanced' ? (input.funderName?.trim() || funder?.name || null) : null
+    proc.notes = input.notes?.trim() || null
+    proc.items = items
+    proc.total_amount = items.reduce((s, it) => s + it.ordered_quantity * it.unit_price, 0)
+
+    const allDone = items.every((it) => it.received_quantity >= it.ordered_quantity)
+    const anyRecv = items.some((it) => it.received_quantity > 0)
+    if (proc.status !== 'cancelled') {
+      proc.status = allDone ? 'completed' : anyRecv ? 'partial' : 'ordered'
+    }
+    this.syncAssetProcurementFinancials(state, proc.id)
+    await this.save(state)
+    return this.enrichAssetProcurement(state, proc)
+  }
+
+  async updateAssetProcurementStatus(id: string, status: string, cancelNote?: string) {
+    const state = await this.load()
+    const proc = state.asset_procurements.find((p) => p.id === id)
+    if (!proc) throw new Error('Pengadaan aset tidak ditemukan.')
+    proc.status = status as LocalState['asset_procurements'][number]['status']
+    if (cancelNote) {
+      proc.notes = proc.notes ? `${proc.notes}\n[Alasan batal]: ${cancelNote}` : `[Alasan batal]: ${cancelNote}`
+    }
+    proc.updated_at = new Date().toISOString()
+    await this.save(state)
+  }
+
+  async deleteAssetProcurement(id: string) {
+    const state = await this.load()
+    if (state.asset_receipts.some((r) => r.procurement_id === id)) {
+      throw new Error('Pengadaan tidak dapat dihapus karena sudah memiliki riwayat barang masuk aset.')
+    }
+    state.asset_procurements = state.asset_procurements.filter((p) => p.id !== id)
+    await this.save(state)
+  }
+
+  // ---- Asset Receipts (Barang Masuk Via PO & Langsung Non-PO) ----
+  async listAssetReceipts(params?: { search?: string }) {
+    const state = await this.load()
+    const q = (params?.search || '').trim().toLowerCase()
+    return [...state.asset_receipts]
+      .sort((a, b) => b.received_date.localeCompare(a.received_date) || b.created_at.localeCompare(a.created_at))
+      .map((r) => {
+        const proc = r.procurement_id ? state.asset_procurements.find((p) => p.id === r.procurement_id) : null
+        const createdAssets = state.assets
+          .filter((a) => a.receipt_id === r.id || r.asset_ids.includes(a.id))
+          .map((a) => this.enrichAsset(state, a))
+        return {
+          ...r,
+          source_type: r.procurement_id ? 'procurement' : 'direct',
+          procurement_no: proc?.procurement_no ?? null,
+          po_number: proc?.po_number ?? null,
+          unit_count: createdAssets.length,
+          assets: createdAssets,
+        }
+      })
+      .filter((r) => {
+        if (!q) return true
+        return (
+          r.receipt_no.toLowerCase().includes(q) ||
+          (r.procurement_no || '').toLowerCase().includes(q) ||
+          (r.supplier_name || '').toLowerCase().includes(q) ||
+          (r.receiver_name || '').toLowerCase().includes(q) ||
+          (r.delivery_note_number || '').toLowerCase().includes(q) ||
+          (r.invoice_number || '').toLowerCase().includes(q) ||
+          r.assets.some((a) => String(a.code || '').toLowerCase().includes(q) || String(a.name || '').toLowerCase().includes(q))
+        )
+      })
+  }
+
+  async createAssetReceipt(input: AssetReceiptInput) {
+    const state = await this.load()
+    const now = new Date().toISOString()
+    const receivedDate = new Date(input.receivedDate).toISOString().slice(0, 10)
+    const proc = input.procurementId ? state.asset_procurements.find((p) => p.id === input.procurementId) : null
+    if (input.procurementId && !proc) throw new Error('Data pengadaan aset tidak ditemukan.')
+    if (proc && proc.status === 'cancelled') throw new Error('Pengadaan ini sudah dibatalkan.')
+
+    state.seq.assetReceipt = (state.seq.assetReceipt || 0) + 1
+    const receiptId = crypto.randomUUID()
+    const receiptNo = this.nextDocNo('RCV-AST', state.seq.assetReceipt)
+
+    const supplierName = input.supplierName?.trim() || proc?.supplier_name || null
+    const funder = input.funderId ? state.funders.find((f) => f.id === input.funderId) : null
+    const funderName = input.fundingSource === 'advanced'
+      ? (input.funderName?.trim() || funder?.name || proc?.funder_name || null)
+      : null
+
+    const createdUnits: LocalState['assets'][number][] = []
+    let totalValue = 0
+
+    for (const item of input.items) {
+      const cat = state.asset_categories.find((c) => c.id === item.categoryId)
+      if (!cat) throw new Error('Kategori aset tidak ditemukan.')
+
+      if (proc && item.procurementItemId) {
+        const procItem = proc.items.find((pi) => pi.id === item.procurementItemId)
+        if (!procItem) throw new Error(`Item pengadaan untuk "${item.name}" tidak ditemukan.`)
+        const remaining = procItem.ordered_quantity - procItem.received_quantity
+        if (item.quantity > remaining) {
+          throw new Error(`Jumlah diterima "${item.name}" (${item.quantity}) melebihi sisa pengadaan (${remaining} unit).`)
+        }
+        procItem.received_quantity += item.quantity
+      }
+
+      const unitPrice = Number(item.unitPrice || 0)
+      for (let idx = 0; idx < item.quantity; idx += 1) {
+        const next = this.allocateNextAssetCode(state, item.categoryId, cat.prefix)
+        const unitRow: LocalState['assets'][number] = {
+          id: crypto.randomUUID(),
+          category_id: item.categoryId,
+          code: next.code,
+          sequence_no: next.seq,
+          name: item.name.trim(),
+          brand_type: item.brandType?.trim() || null,
+          pic: item.pic.trim(),
+          location: item.location.trim(),
+          entry_date: receivedDate,
+          purchase_value: unitPrice,
+          supplier_name: supplierName,
+          acquisition_source: proc ? 'procurement' : 'direct',
+          procurement_id: proc?.id ?? null,
+          receipt_id: receiptId,
+          audit_status: null,
+          last_audited_at: null,
+          photo_key: item.photoKey?.trim() || null,
+          notes: item.notes?.trim() || null,
+          status: 'active',
+          exit_date: null,
+          exit_type: null,
+          exit_destination: null,
+          exit_value: 0,
+          exit_notes: null,
+          created_at: now,
+          updated_at: now,
+        }
+        state.assets.push(unitRow)
+        createdUnits.push(unitRow)
+        totalValue += unitPrice
+      }
+    }
+
+    if (proc) {
+      const allDone = proc.items.every((pi) => pi.received_quantity >= pi.ordered_quantity)
+      proc.status = allDone ? 'completed' : 'partial'
+      proc.updated_at = now
+    }
+
+    // Optional initial payment automatically split across created units
+    let actualInitialPaid = 0
+    if (input.paidNow || Number(input.initialPaidAmount || 0) > 0) {
+      let budget = input.paidNow && Number(input.initialPaidAmount || 0) <= 0
+        ? totalValue
+        : Number(input.initialPaidAmount || 0)
+
+      if (budget > 0 && createdUnits.length > 0) {
+        for (let i = 0; i < createdUnits.length && budget > 0; i += 1) {
+          const u = createdUnits[i]!
+          const uVal = Number(u.purchase_value || 0)
+          const isLast = i === createdUnits.length - 1
+          const payAmt = isLast
+            ? budget
+            : uVal > 0
+              ? Math.min(budget, uVal)
+              : Math.round(budget / (createdUnits.length - i))
+          if (payAmt <= 0) continue
+          state.seq.assetPayment = (state.seq.assetPayment || 0) + 1
+          const isFull = uVal > 0 && payAmt >= uVal
+          state.asset_payments.push({
+            id: crypto.randomUUID(),
+            payment_no: this.nextDocNo('PAY-AST', state.seq.assetPayment),
+            asset_id: u.id,
+            procurement_id: proc?.id ?? null,
+            paid_at: receivedDate,
+            amount: payAmt,
+            payment_type: isFull ? 'full' : 'dp',
+            payment_method: input.paymentMethod || 'transfer',
+            funding_source: input.fundingSource || 'company',
+            funder_name: funderName,
+            reference_no: input.paymentReferenceNo?.trim() || input.invoiceNumber?.trim() || receiptNo,
+            proof_key: input.proofKey?.trim() || null,
+            notes: `Pembayaran saat barang masuk (${receiptNo})`,
+            created_at: now,
+          })
+          actualInitialPaid += payAmt
+          budget -= payAmt
+        }
+      }
+    }
+
+    const receiptRow: LocalState['asset_receipts'][number] = {
+      id: receiptId,
+      receipt_no: receiptNo,
+      procurement_id: proc?.id ?? null,
+      received_date: receivedDate,
+      supplier_id: input.supplierId || proc?.supplier_id || null,
+      supplier_name: supplierName,
+      delivery_note_number: input.deliveryNoteNumber?.trim() || null,
+      invoice_number: input.invoiceNumber?.trim() || null,
+      receiver_name: input.receiverName.trim(),
+      reason: input.reason?.trim() || proc?.reason || null,
+      funding_source: input.fundingSource || 'company',
+      payment_method: input.paymentMethod || 'transfer',
+      funder_id: input.fundingSource === 'advanced' ? (input.funderId || proc?.funder_id || null) : null,
+      funder_name: funderName,
+      total_value: totalValue,
+      initial_paid_amount: actualInitialPaid,
+      proof_key: input.proofKey?.trim() || null,
+      notes: input.notes?.trim() || null,
+      created_at: now,
+      asset_ids: createdUnits.map((u) => u.id),
+    }
+    state.asset_receipts.push(receiptRow)
+    this.syncAssetProcurementFinancials(state, proc?.id)
+    await this.save(state)
+
+    return {
+      receipt: receiptRow,
+      assets: createdUnits.map((u) => this.enrichAsset(state, u)),
+    }
+  }
+
+  async deleteAssetReceipt(id: string) {
+    const state = await this.load()
+    const receipt = state.asset_receipts.find((r) => r.id === id)
+    if (!receipt) return
+    const linkedUnits = state.assets.filter((a) => a.receipt_id === id || receipt.asset_ids.includes(a.id))
+    const proc = receipt.procurement_id ? state.asset_procurements.find((p) => p.id === receipt.procurement_id) : null
+
+    // Roll back procurement received counts by matching category + name
+    if (proc) {
+      for (const u of linkedUnits) {
+        const pi = proc.items.find((it) => it.category_id === u.category_id && it.name === u.name && it.received_quantity > 0)
+        if (pi) pi.received_quantity = Math.max(0, pi.received_quantity - 1)
+      }
+      const allDone = proc.items.every((pi) => pi.received_quantity >= pi.ordered_quantity)
+      const anyRecv = proc.items.some((pi) => pi.received_quantity > 0)
+      if (proc.status !== 'cancelled') {
+        proc.status = allDone ? 'completed' : anyRecv ? 'partial' : 'ordered'
+      }
+    }
+
+    // Archive every unit's code permanently before removing
+    for (const u of linkedUnits) {
+      this.archiveAssetCode(state, u, 'deleted', null, `Dihapus bersama barang masuk ${receipt.receipt_no}`)
+      state.asset_payments = state.asset_payments.filter((p) => p.asset_id !== u.id)
+    }
+    const unitIdSet = new Set(linkedUnits.map((u) => u.id))
+    state.assets = state.assets.filter((a) => !unitIdSet.has(a.id))
+    state.asset_receipts = state.asset_receipts.filter((r) => r.id !== id)
+    this.syncAssetProcurementFinancials(state, proc?.id)
+    await this.save(state)
+  }
+
+  // ---- Asset Payments Per Unit ----
+  private enrichAssetPayment(state: LocalState, p: LocalState['asset_payments'][number]): Record<string, unknown> {
+    const asset = state.assets.find((a) => a.id === p.asset_id)
+    const cat = asset ? state.asset_categories.find((c) => c.id === asset.category_id) : null
+    const proc = p.procurement_id ? state.asset_procurements.find((pr) => pr.id === p.procurement_id) : null
+    return {
+      ...p,
+      asset_code: asset?.code ?? '—',
+      asset_name: asset?.name ?? 'Unit Aset',
+      asset_brand: asset?.brand_type ?? null,
+      asset_category: cat ? `${cat.prefix} · ${cat.name}` : null,
+      asset_purchase_value: Number(asset?.purchase_value || 0),
+      asset_supplier: asset?.supplier_name ?? proc?.supplier_name ?? null,
+      acquisition_source: asset?.acquisition_source ?? (p.procurement_id ? 'procurement' : 'direct'),
+      procurement_no: proc?.procurement_no ?? null,
+      po_number: proc?.po_number ?? null,
+    }
+  }
+
+  async listAssetPayments(params?: { assetId?: string; procurementId?: string }) {
+    const state = await this.load()
+    return [...state.asset_payments]
+      .filter((p) => {
+        if (params?.assetId && p.asset_id !== params.assetId) return false
+        if (params?.procurementId && p.procurement_id !== params.procurementId) return false
+        return true
+      })
+      .sort((a, b) => b.paid_at.localeCompare(a.paid_at) || b.created_at.localeCompare(a.created_at))
+      .map((p) => this.enrichAssetPayment(state, p))
+  }
+
+  async createAssetPayment(input: AssetPaymentInput) {
+    const state = await this.load()
+    const asset = state.assets.find((a) => a.id === input.assetId)
+    if (!asset) throw new Error('Unit aset tidak ditemukan.')
+    state.seq.assetPayment = (state.seq.assetPayment || 0) + 1
+    const row: LocalState['asset_payments'][number] = {
+      id: crypto.randomUUID(),
+      payment_no: this.nextDocNo('PAY-AST', state.seq.assetPayment),
+      asset_id: asset.id,
+      procurement_id: input.procurementId || asset.procurement_id || null,
+      paid_at: new Date(input.paidAt).toISOString().slice(0, 10),
+      amount: Number(input.amount),
+      payment_type: input.paymentType || 'full',
+      payment_method: input.paymentMethod || 'transfer',
+      funding_source: input.fundingSource || 'company',
+      funder_name: input.fundingSource === 'advanced' ? (input.funderName?.trim() || null) : null,
+      reference_no: input.referenceNo?.trim() || null,
+      proof_key: input.proofKey?.trim() || null,
+      notes: input.notes?.trim() || null,
+      created_at: new Date().toISOString(),
+    }
+    state.asset_payments.push(row)
+    this.syncAssetProcurementFinancials(state, row.procurement_id)
+    await this.save(state)
+    return this.enrichAssetPayment(state, row)
+  }
+
+  async updateAssetPayment(id: string, input: AssetPaymentInput) {
+    const state = await this.load()
+    const row = state.asset_payments.find((p) => p.id === id)
+    if (!row) throw new Error('Catatan pembayaran tidak ditemukan.')
+    const asset = state.assets.find((a) => a.id === input.assetId)
+    if (!asset) throw new Error('Unit aset tidak ditemukan.')
+    const oldProcId = row.procurement_id
+    row.asset_id = asset.id
+    row.procurement_id = input.procurementId || asset.procurement_id || null
+    row.paid_at = new Date(input.paidAt).toISOString().slice(0, 10)
+    row.amount = Number(input.amount)
+    row.payment_type = input.paymentType || 'full'
+    row.payment_method = input.paymentMethod || 'transfer'
+    row.funding_source = input.fundingSource || 'company'
+    row.funder_name = input.fundingSource === 'advanced' ? (input.funderName?.trim() || null) : null
+    row.reference_no = input.referenceNo?.trim() || null
+    row.proof_key = input.proofKey?.trim() || null
+    row.notes = input.notes?.trim() || null
+    this.syncAssetProcurementFinancials(state, oldProcId)
+    this.syncAssetProcurementFinancials(state, row.procurement_id)
+    await this.save(state)
+    return this.enrichAssetPayment(state, row)
+  }
+
+  async deleteAssetPayment(id: string) {
+    const state = await this.load()
+    const row = state.asset_payments.find((p) => p.id === id)
+    if (!row) return
+    const procId = row.procurement_id
+    state.asset_payments = state.asset_payments.filter((p) => p.id !== id)
+    this.syncAssetProcurementFinancials(state, procId)
+    await this.save(state)
+  }
+
+  // ---- Asset Stocktakes (Stok Opname Keberadaan Unit Aset) ----
+  private applyAssetStocktakeToUnits(state: LocalState, st: LocalState['asset_stocktakes'][number], now: string) {
+    for (const item of st.items) {
+      const asset = state.assets.find((a) => a.id === item.asset_id)
+      if (!asset) continue
+      asset.audit_status = item.check_result
+      asset.last_audited_at = now
+      if (item.check_result === 'missing') {
+        asset.status = 'missing'
+      } else {
+        if (asset.status === 'missing') asset.status = 'active'
+        if (item.check_result === 'moved' && item.actual_location) {
+          asset.location = item.actual_location
+        }
+      }
+      asset.updated_at = now
+    }
+  }
+
+  private enrichAssetStocktake(state: LocalState, st: LocalState['asset_stocktakes'][number]): Record<string, unknown> {
+    const cat = st.scope_category_id ? state.asset_categories.find((c) => c.id === st.scope_category_id) : null
+    const foundCount = st.items.filter((i) => i.check_result === 'found').length
+    const missingCount = st.items.filter((i) => i.check_result === 'missing').length
+    const damagedCount = st.items.filter((i) => i.check_result === 'damaged').length
+    const movedCount = st.items.filter((i) => i.check_result === 'moved').length
+    return {
+      ...st,
+      scope_category_name: cat ? `${cat.prefix} · ${cat.name}` : null,
+      summary: {
+        total: st.items.length,
+        found: foundCount,
+        missing: missingCount,
+        damaged: damagedCount,
+        moved: movedCount,
+      },
+    }
+  }
+
+  async listAssetStocktakes(params?: { status?: string }) {
+    const state = await this.load()
+    return [...state.asset_stocktakes]
+      .filter((s) => (!params?.status || params.status === 'all' ? true : s.status === params.status))
+      .sort((a, b) => b.reference_at.localeCompare(a.reference_at) || b.created_at.localeCompare(a.created_at))
+      .map((s) => this.enrichAssetStocktake(state, s))
+  }
+
+  async createAssetStocktake(input: AssetStocktakeCreateInput) {
+    const state = await this.load()
+    const now = new Date().toISOString()
+    state.seq.assetStocktake = (state.seq.assetStocktake || 0) + 1
+    const items = input.items.map((it) => {
+      const asset = state.assets.find((a) => a.id === it.assetId)
+      if (!asset) throw new Error('Unit aset yang diperiksa tidak ditemukan.')
+      return {
+        id: crypto.randomUUID(),
+        asset_id: asset.id,
+        asset_code: asset.code,
+        asset_name: asset.name,
+        expected_location: asset.location,
+        expected_pic: asset.pic,
+        check_result: it.checkResult,
+        actual_location: it.actualLocation?.trim() || null,
+        notes: it.notes?.trim() || null,
+      }
+    })
+    const st: LocalState['asset_stocktakes'][number] = {
+      id: crypto.randomUUID(),
+      stocktake_no: this.nextDocNo('SO-AST', state.seq.assetStocktake),
+      reference_at: input.referenceAt ? new Date(input.referenceAt).toISOString().slice(0, 10) : now.slice(0, 10),
+      officer_name: input.officerName.trim(),
+      scope_location: input.scopeLocation?.trim() || null,
+      scope_category_id: input.scopeCategoryId || null,
+      status: input.finalizeNow ? 'completed' : 'pending_review',
+      notes: input.notes?.trim() || null,
+      finalized_at: input.finalizeNow ? now : null,
+      created_at: now,
+      items,
+    }
+    state.asset_stocktakes.push(st)
+    if (input.finalizeNow) {
+      this.applyAssetStocktakeToUnits(state, st, now)
+    }
+    await this.save(state)
+    return this.enrichAssetStocktake(state, st)
+  }
+
+  async updateAssetStocktake(id: string, input: AssetStocktakeCreateInput) {
+    const state = await this.load()
+    const st = state.asset_stocktakes.find((s) => s.id === id)
+    if (!st) throw new Error('Sesi stok opname aset tidak ditemukan.')
+    const now = new Date().toISOString()
+    st.officer_name = input.officerName.trim()
+    st.reference_at = input.referenceAt ? new Date(input.referenceAt).toISOString().slice(0, 10) : st.reference_at
+    st.scope_location = input.scopeLocation?.trim() || null
+    st.scope_category_id = input.scopeCategoryId || null
+    st.notes = input.notes?.trim() || null
+    st.items = input.items.map((it) => {
+      const asset = state.assets.find((a) => a.id === it.assetId)
+      const prev = st.items.find((p) => p.asset_id === it.assetId)
+      return {
+        id: prev?.id || crypto.randomUUID(),
+        asset_id: it.assetId,
+        asset_code: asset?.code || prev?.asset_code || '—',
+        asset_name: asset?.name || prev?.asset_name || 'Aset',
+        expected_location: asset?.location || prev?.expected_location || '-',
+        expected_pic: asset?.pic || prev?.expected_pic || '-',
+        check_result: it.checkResult,
+        actual_location: it.actualLocation?.trim() || null,
+        notes: it.notes?.trim() || null,
+      }
+    })
+    if (input.finalizeNow && st.status !== 'completed') {
+      st.status = 'completed'
+      st.finalized_at = now
+    }
+    if (st.status === 'completed') {
+      this.applyAssetStocktakeToUnits(state, st, now)
+    }
+    await this.save(state)
+    return this.enrichAssetStocktake(state, st)
+  }
+
+  async finalizeAssetStocktake(id: string) {
+    const state = await this.load()
+    const st = state.asset_stocktakes.find((s) => s.id === id)
+    if (!st) throw new Error('Sesi stok opname aset tidak ditemukan.')
+    const now = new Date().toISOString()
+    st.status = 'completed'
+    st.finalized_at = now
+    this.applyAssetStocktakeToUnits(state, st, now)
+    await this.save(state)
+    return this.enrichAssetStocktake(state, st)
+  }
+
+  async deleteAssetStocktake(id: string) {
+    const state = await this.load()
+    state.asset_stocktakes = state.asset_stocktakes.filter((s) => s.id !== id)
+    await this.save(state)
   }
 }
